@@ -416,6 +416,33 @@ def test_when_its_time_runs_out_a_position_that_is_not_ahead_of_its_cost_is_sold
     assert plan_events(desk, wednesday.run_id, ticker="UPB") == [] and friday.status == "ok"
 
 
+def test_the_clock_still_sells_a_position_that_has_no_data_on_the_day_its_time_runs_out(tmp_path):
+    """The checks do not let the manager sell a holding for having no data. A plan's own condition is not the
+    manager's say: a position with no usable price on the day its time runs out is not known to be ahead, and
+    the clock sells it as it did before."""
+    desk = plan_desk(tmp_path)
+    desk.llm.replies[TickerViewDraft] = view(horizon=2)
+    hold(desk, ny(13, 18, 30))
+    hold(desk, ny(16, 18, 30))
+    desk.market.missing.add("UPA")                              # Tuesday: the source has nothing on it
+    desk.llm.replies[ProposalSetDraft] = proposals(("UPA", "sell", 0.9), ("UPB", "hold", 0.6))
+
+    tuesday = hold(desk, ny(17, 18, 30))
+
+    closes = {holding.ticker: holding.last_close for holding in tuesday.table.holdings}
+    assert closes["UPA"] is None and closes["UPB"] is not None
+    assert [(p.action, p.source, p.status, p.note) for p in tuesday.table.proposals if p.ticker == "UPA"] == [
+        ("sell", "portfolio_manager", "rejected",
+         "No usable price data for this position today. A gap in the data is not a reason to sell it."),
+        ("hold", "default", "rejected", "Set aside: the plan's own condition held, and it asks to sell."),
+        ("sell", "plan", "accepted", "Set by the plan. The hold given at this meeting is set aside."),
+    ]
+    assert said(desk, tuesday.run_id, "plan_action", None) == [
+        "UPA is sold by its plan. Its plan's condition [time] held: The session of 2026-11-17 has closed. The hold "
+        "given at this meeting is set aside."]
+    assert [(o.ticker, o.side, o.shares) for o in tuesday.table.orders] == [("UPA", "sell", 24)]
+
+
 def test_a_position_with_no_price_today_is_not_known_to_be_ahead():
     plan = plans.assemble(
         arm=ARM, ticker="UPA", run_id="r", session=FRIDAY, now=ny(13, 18, 30), held=True, direction="bullish",

@@ -351,8 +351,10 @@ def test_ruling_with_bad_confidence_is_refused():
 
 # ── Proposals ────────────────────────────────────────────────────────────────
 
-def holding(ticker):
-    return Position(ticker=ticker, shares=10, avg_cost=100.0, entry_date=session(10), value=1000.0)
+def holding(ticker, priced=True):
+    """A position of ten shares. One that is not priced is one today's data had no usable close for."""
+    return Position(ticker=ticker, shares=10, avg_cost=100.0, entry_date=session(10), value=1000.0,
+                    last_close=100.0 if priced else None)
 
 
 def checked_view(ticker, direction="bullish"):
@@ -365,13 +367,13 @@ def judged(ticker, stance):
 
 
 def decide(draft, held=(), waiting=None, views=("UPA", "UPB", "UPC"), regime=True, limit=10,
-           directions=None, rulings=None):
+           directions=None, rulings=None, unpriced=()):
     directions = directions or {}
     results = check_proposals(
         draft, candidates=["UPA", "UPB", "UPC"],
         views={t: checked_view(t, directions.get(t, "bullish")) for t in views},
         rulings={t: judged(t, stance) for t, stance in (rulings or {}).items()},
-        holdings={t: holding(t) for t in held}, waiting=waiting or {}, regime_available=regime,
+        holdings={t: holding(t, t not in unpriced) for t in held}, waiting=waiting or {}, regime_available=regime,
         max_positions=limit,
     )
     return {(p.ticker, p.action): p for p in results}
@@ -430,6 +432,35 @@ def test_exits_are_allowed_without_a_macro_view_or_an_analyst_view():
     assert results[("DOWN", "sell")].status == "accepted"
 
 
+# A position today's data has no usable close for is one nothing was seen of today. On 2026-12-01 a
+# real meeting sold such a holding, the manager's whole reason being that it had no price data that
+# day. A gap in the data says nothing about the company, so it is not a reason to sell.
+
+NO_DATA = "No usable price data for this position today. A gap in the data is not a reason to {} it."
+
+
+@pytest.mark.parametrize("action", ["sell", "trim"])
+def test_a_holding_without_usable_data_today_is_not_sold_or_trimmed_on_the_managers_say(action):
+    results = check_proposals(
+        proposals(("DOWN", action, 0.95)), candidates=[], views={}, rulings={},
+        holdings={"DOWN": holding("DOWN", priced=False)}, waiting={}, regime_available=True, max_positions=10,
+    )
+    assert [(p.action, p.status, p.source, p.note) for p in results] == [
+        (action, "rejected", "portfolio_manager", NO_DATA.format(action)),
+        ("hold", "accepted", "default", "Held by default."),
+    ]
+
+
+def test_holding_a_position_without_usable_data_today_is_accepted():
+    results = decide(proposals(("DOWN", "hold", 0.5)), held=["DOWN"], unpriced=["DOWN"])
+    assert [(key, p.status, p.note) for key, p in results.items()] == [(("DOWN", "hold"), "accepted", "")]
+
+
+def test_a_gap_in_one_holdings_data_does_not_stop_the_sale_of_another():
+    results = decide(proposals(("DOWN", "sell", 0.8), ("UPB", "trim", 0.8)), held=["DOWN", "UPB"], unpriced=["DOWN"])
+    assert results[("DOWN", "sell")].status == "rejected" and results[("UPB", "trim")].status == "accepted"
+
+
 def test_second_decision_for_a_ticker_is_rejected():
     results = check_proposals(
         proposals(("DOWN", "sell", 0.6), ("DOWN", "hold", 0.9)), candidates=[], views={}, rulings={},
@@ -478,14 +509,14 @@ SOLD_BY_DEFAULT = "Sold by default: the analyst's view is bearish and the judge 
 
 
 def left_out(direction="bearish", stance="do_not_own", draft=proposals(("UPA", "buy", 0.6)), waiting=None,
-             view_of_it=True):
+             view_of_it=True, priced=True):
     """What the checks fill in for DOWN, a holding, given the analyst's view of it and the judge's ruling."""
     views = {"UPA": checked_view("UPA")}
     if view_of_it:
         views["DOWN"] = checked_view("DOWN", direction)
     results = check_proposals(
         draft, candidates=["UPA"], views=views,
-        rulings={"DOWN": judged("DOWN", stance)} if stance else {}, holdings={"DOWN": holding("DOWN")},
+        rulings={"DOWN": judged("DOWN", stance)} if stance else {}, holdings={"DOWN": holding("DOWN", priced)},
         waiting=waiting or {}, regime_available=True, max_positions=10,
     )
     return [(p.action, p.source, p.status, p.note) for p in results if p.ticker == "DOWN"]
@@ -524,6 +555,12 @@ def test_a_holding_the_manager_spoke_of_is_not_sold_over_its_head():
 def test_a_manager_that_gave_no_answer_at_all_sells_nothing():
     # Its call failed. A meeting without its decision-maker changes nothing, whatever the others said.
     assert left_out(draft=None) == [("hold", "default", "accepted", "Held by default.")]
+
+
+def test_a_holding_the_book_cannot_price_today_is_not_sold_by_default():
+    # The source's prices did not match the position (a split it has not listed, say), so what the analyst
+    # and the judge argued over was not this position's prices.
+    assert left_out(priced=False) == [("hold", "default", "accepted", "Held by default.")]
 
 
 def test_a_holding_with_an_exit_already_waiting_is_not_sold_a_second_time_by_default():

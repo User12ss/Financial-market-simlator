@@ -265,6 +265,74 @@ def test_a_holding_without_usable_data_gets_no_view_but_still_a_decision(tmp_pat
     assert ("GONE", "hold", "default") in [(p.ticker, p.action, p.source) for p in table.proposals]
 
 
+def test_a_holding_is_not_sold_for_having_no_data_today(tmp_path):
+    # What a real meeting did on 2026-12-01: the manager proposed to sell a holding for the one reason that
+    # there was no price data on it that day, and the sale was placed.
+    llm = ScriptedLLM()
+    llm.replies[ProposalSetDraft] = proposals(("GONE", "sell", 0.95))
+    pipeline = make_pipeline(tmp_path, llm)
+    seed_position(pipeline, "fake/a", "GONE")
+
+    result = run_once(pipeline)
+    table = result.table
+
+    refused = "No usable price data for this position today. A gap in the data is not a reason to sell it."
+    assert [(p.ticker, p.action, p.source, p.status, p.note) for p in table.proposals] == [
+        ("GONE", "sell", "portfolio_manager", "rejected", refused),
+        ("GONE", "hold", "default", "accepted", "Held by default."),
+    ]
+    assert table.risk == [] and waiting_orders(pipeline) == {}
+    assert [e.remark for e in pipeline.journal.events(result.run_id) if e.kind == "rejected"] == [
+        f"Sell GONE is rejected. {refused}"]
+    assert sorted(book(pipeline).positions()) == ["GONE"]
+    # The manager was told before it answered, in the list it decides from.
+    assert ("HELD WITHOUT USABLE PRICE DATA TODAY: GONE. Nothing was seen of such a position today, and a gap in "
+            "the data is not a reason to sell or trim it: the checks turn that back. Propose hold for it; it is "
+            "looked at again when its data can be read.") in llm.messages(ProposalSetDraft)[0]
+
+
+def test_the_manager_is_told_of_a_gap_in_the_data_only_where_a_holding_has_one(tmp_path):
+    llm = ScriptedLLM()
+    pipeline = make_pipeline(tmp_path, llm)
+    seed_position(pipeline, "fake/a", "UPC")
+
+    assert run_once(pipeline).status == "ok"
+
+    assert "USABLE PRICE DATA" not in llm.messages(ProposalSetDraft)[0]
+
+
+def test_every_holding_without_usable_data_is_named_to_the_manager_and_no_other():
+    from models.trading import Position
+
+    held = {ticker: Position(ticker=ticker, shares=10, avg_cost=100.0, entry_date=session(10), value=1000.0)
+            for ticker in ("UPA", "UPB", "UPC")}
+    held["UPB"] = held["UPB"].model_copy(update={"last_close": 101.0, "unrealized_pct": 1.0})
+
+    text = DailyPipeline.manager_briefing([], held, {}, {}, [], None)
+
+    assert "\n\nHELD WITHOUT USABLE PRICE DATA TODAY: UPA, UPC. Nothing was seen of such a position today" in text
+
+
+def test_a_position_whose_split_data_disagrees_is_not_sold_on_prices_that_do_not_match_it(tmp_path):
+    clock, llm = Clock(day(13)), ScriptedLLM()
+    market = SyntheticMarket(unlisted_splits={("UPA", session(17)): 2.0})
+    pipeline = make_pipeline(tmp_path, llm, market=market, clock=clock)
+    llm.replies[ProposalSetDraft] = proposals(("UPA", "buy", 0.7))
+    run_once(pipeline)
+    clock.now = day(16)
+    llm.replies[ProposalSetDraft] = proposals(("UPA", "hold", 0.7))
+    run_once(pipeline)
+
+    clock.now = day(17)                                 # prices halve with no split listed: it reads as a collapse
+    llm.replies[ProposalSetDraft] = proposals(("UPA", "sell", 0.9))
+    table = run_once(pipeline).table
+
+    assert [(p.action, p.source, p.status) for p in table.proposals if p.ticker == "UPA"] == [
+        ("sell", "portfolio_manager", "rejected"), ("hold", "default", "accepted"),
+    ]
+    assert waiting_orders(pipeline) == {} and "HELD WITHOUT USABLE PRICE DATA TODAY: UPA." in llm.messages(ProposalSetDraft)[-1]
+
+
 def test_a_buy_against_the_analyst_or_the_judge_is_rejected_by_code(tmp_path):
     llm = ScriptedLLM()
     llm.replies[TickerViewDraft] = by_ticker({"UPB": view("bearish", 0.8)}, view())

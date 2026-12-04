@@ -193,7 +193,12 @@ def check_proposals(
       has no checked analyst view, has a view that is not bullish, was ruled
       against by the judge, or there is no current macro view;
     - it is a sell, trim or hold of a ticker that is not held;
-    - it is a sell or trim of a holding that already has an exit waiting.
+    - it is a sell or trim of a holding that already has an exit waiting;
+    - it is a sell or trim of a holding today's data has no usable close for
+      (its `last_close` is None). Nothing was seen of such a position today,
+      and a gap in the data says nothing about the company: a manager that
+      was shown "no usable price data today" and answered "sell" was selling
+      the gap.
 
     Accepted buys are then taken in order of confidence until the book is
     full. Positions being sold today still count as held, so the book can
@@ -206,13 +211,19 @@ def check_proposals(
     nobody for keeping it, so keeping it would be the one outcome no one
     argued for. A manager that named the holding, even in a proposal that
     was turned back, has spoken, and one whose call failed has decided
-    nothing: in both cases it is held.
+    nothing: in both cases it is held. So is a holding without a usable
+    close today, whatever was said of it: where there is a view of it, the
+    prices it was formed on are ones the book could not match to the
+    position.
     """
     allowed = set(candidates) | set(holdings)
     results: list[TradeProposal] = []
     mentioned: set[str] = set()
     decided: set[str] = set()
     buys: list[TradeProposal] = []
+
+    def unpriced(ticker: str) -> bool:
+        return holdings[ticker].last_close is None
 
     def reason_to_reject(ticker: str, item) -> str:
         if ticker not in allowed:
@@ -238,6 +249,9 @@ def check_proposals(
             return f"Cannot {item.action} a ticker that is not held."
         if item.action != "hold" and ticker in waiting:
             return f"A {waiting[ticker]} from an earlier session is still waiting to fill."
+        if item.action != "hold" and unpriced(ticker):
+            return ("No usable price data for this position today. A gap in the data is not a reason to "
+                    f"{item.action} it.")
         return ""
 
     for item in (draft.proposals if draft else []):
@@ -274,7 +288,8 @@ def check_proposals(
                 and ruling is not None and ruling.stance == "do_not_own")
 
     for ticker in sorted(set(holdings) - decided):
-        if draft is not None and ticker not in mentioned and ticker not in waiting and both_say_exit(ticker):
+        if (draft is not None and ticker not in mentioned and ticker not in waiting and not unpriced(ticker)
+                and both_say_exit(ticker)):
             results.append(TradeProposal(
                 ticker=ticker, action="sell", confidence=0.0, source="default", status="accepted",
                 reason="No decision from the portfolio manager.",

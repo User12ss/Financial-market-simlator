@@ -770,6 +770,12 @@ class DailyPipeline:
         """Everything the portfolio manager is shown."""
         lines = [render_regime(regime), "", "CURRENT HOLDINGS:"]
         lines += [f"- {render_holding(h)}" for h in holdings.values()] or ["- none"]
+        # Said only on a day it applies, so the manager is asked what it always was on every other day.
+        unpriced = [ticker for ticker, held in holdings.items() if held.last_close is None]
+        if unpriced:
+            lines += ["", f"HELD WITHOUT USABLE PRICE DATA TODAY: {', '.join(unpriced)}. Nothing was seen of such a "
+                          "position today, and a gap in the data is not a reason to sell or trim it: the checks "
+                          "turn that back. Propose hold for it; it is looked at again when its data can be read."]
         if waiting:
             lines += ["", "ORDERS FROM EARLIER SESSIONS STILL WAITING TO FILL:"]
             lines += [f"- {ticker}: {action}" for ticker, action in sorted(waiting.items())]

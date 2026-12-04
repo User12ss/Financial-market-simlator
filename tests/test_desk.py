@@ -938,6 +938,29 @@ def test_a_held_name_the_close_meeting_left_without_a_view_is_passed_over(tmp_pa
     assert events(desk, result.meeting_id)[-1] == ("views", "no_view", "UPA")
 
 
+def test_the_close_meeting_does_not_sell_a_holding_for_having_no_data_today(tmp_path):
+    # The desk's own meeting did, on 2026-12-01: MA's bar contradicted itself that day, the manager proposed to
+    # sell it "because there is no usable price data today", and the sale was placed for the next open.
+    desk = make_desk(tmp_path)
+    PaperBroker(desk.journal, ARM)                                  # opens the account
+    with desk.journal.transaction():
+        desk.journal.write(
+            "INSERT INTO paper_positions VALUES (?, 'GONE', 10, 100.0, '2026-11-10', 'Technology', '2026-11-10', "
+            "100.0, NULL, 100.0, 1)", (ARM,))
+    desk.llm.replies[ProposalSetDraft] = proposals(("GONE", "sell", 0.95))
+
+    result = hold(desk, ny(13, 18, 30))
+
+    assert result.status == "degraded"                              # it holds a name it could not look at
+    assert [(p.action, p.source, p.status) for p in result.table.proposals if p.ticker == "GONE"] == [
+        ("sell", "portfolio_manager", "rejected"), ("hold", "default", "accepted"),
+    ]
+    assert ("checks", "rejected", "GONE") in events(desk, result.run_id)
+    book = PaperBroker(desk.journal, ARM)
+    assert sorted(book.positions()) == ["GONE"] and [o for o in book.orders() if o.ticker == "GONE"] == []
+    assert "HELD WITHOUT USABLE PRICE DATA TODAY: GONE." in desk.llm.messages(ProposalSetDraft)[-1]
+
+
 def test_an_interrupted_checkin_does_not_ask_the_same_question_twice(tmp_path):
     desk = held_book(tmp_path)
     desk.news.add("UPA", "UPA opens a new plant", ny(17, 11, 0))
