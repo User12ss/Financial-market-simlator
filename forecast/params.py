@@ -6,6 +6,11 @@ two things follow the new daily bars: the probability of each market state,
 and each name's volatility. So a forecast that changes during a week changes
 because of what happened, never because the estimate was run again.
 
+One exception, which is said when it happens: an estimate the price source
+left names out of is made again once the source answers for them (see
+`for_session`). A week without a forecast for those names was the worse of
+the two.
+
 For each name the daily log return is taken apart into
 
     its share of the market's move              beta x market
@@ -122,6 +127,15 @@ class Params(BaseModel):
     series: dict[str, SeriesParams] = Field(default_factory=dict)
     settings: Settings
     problems: list[str] = Field(default_factory=list)
+    unanswered: list[str] = Field(
+        default_factory=list,
+        description="Names and sector funds the price source returned no history for when this was estimated",
+    )
+    replaces: int | None = Field(
+        default=None,
+        description="The version for the same week this one was made again to take the place of, the price "
+                    "source having left names out of that one",
+    )
 
 
 # ── Pieces ───────────────────────────────────────────────────────────────────
@@ -302,7 +316,7 @@ def _years_before(day: date, years: int) -> date:
 def estimate(
     provider, tickers: list[str], cutoff: date, *, version: int, now: datetime,
     previous: Params | None = None, known: dict[str, tuple[str, str]] | None = None,
-    settings: Settings | None = None,
+    settings: Settings | None = None, replaces: int | None = None,
 ) -> Params:
     """Estimate everything from bars up to `cutoff`.
 
@@ -311,7 +325,11 @@ def estimate(
     previous estimate learned about a name (its sector, when it reported) is
     carried over, and the source is asked only where something is missing.
     A name whose history cannot be used is left out, and why is recorded:
-    nothing stands in for it.
+    nothing stands in for it. A name or fund the source returned no history
+    for at all is put down as unanswered, which is not the same as having
+    too little: the source leaves names out of a large request that it has
+    years of history for (see `for_session`). `replaces` is the version this
+    estimate is made again to take the place of, where it is.
     """
     settings = settings or Settings.from_config()
     known = known or {}
@@ -348,11 +366,18 @@ def estimate(
     except DataError as e:
         raise ForecastError(f"The names' history could not be fetched: {e}") from e
     returns = {symbol: log_returns(frame)[lambda s: s.index <= cutoff] for symbol, frame in bars.items()}
+    unanswered = sorted(symbol for symbol in funds + names if not _has_history(bars.get(symbol), cutoff))
+    # The last estimate shows a name with no sector where its sector's fund had no usable history, and that is
+    # all it may mean. Where a fund was missing from it, a name it shows with none is asked about again.
+    funds_were_missing = previous is not None and any(fund not in previous.series for fund in funds)
 
     problems: list[str] = []
     series: dict[str, SeriesParams] = {}
     own_moves: dict[str, tuple[pd.Series, np.ndarray]] = {}
     for fund in funds:
+        if fund in unanswered:
+            problems.append(f"{fund}: the price source returned no history for it up to {cutoff}.")
+            continue
         try:
             params, moves, ordinary = estimate_series(fund, returns.get(fund, pd.Series(dtype=float)), market, None, "",
                                                       [], settings)
@@ -363,8 +388,11 @@ def estimate(
         own_moves[fund] = (moves, ordinary)
 
     for ticker in names:
+        # Both said before the source is asked anything more about a name that cannot be used anyway.
+        if ticker in unanswered:
+            problems.append(f"{ticker}: the price source returned no history for it up to {cutoff}.")
+            continue
         if len(returns.get(ticker, ())) < MIN_DAYS:
-            # Said before the source is asked anything more about a name that cannot be used anyway.
             problems.append(f"{ticker} has {len(returns.get(ticker, ()))} daily returns up to {cutoff}; {MIN_DAYS} are needed.")
             continue
         before = previous.series.get(ticker) if previous else None
@@ -372,7 +400,7 @@ def estimate(
         sector_name, quote_type, sector_known = "", "", False
         if ticker in known:
             sector_name, quote_type, sector_known = known[ticker][0], known[ticker][1], True
-        elif before is not None and before.sector_known:
+        elif before is not None and before.sector_known and (before.sector or not funds_were_missing):
             sector_name, quote_type, sector_known = _sector_name(before.sector), before.quote_type, True
         else:
             try:
@@ -407,6 +435,7 @@ def estimate(
         version=version, cutoff=cutoff, created_at=now, market_days=len(market), market_first_day=market.index[0],
         regime=fitted.model, state_at_cutoff=fitted.last, log_likelihood=fitted.log_likelihood,
         state_vol=multipliers, series=series, settings=settings, problems=fewer + problems + notes,
+        unanswered=unanswered, replaces=replaces,
     )
 
 
@@ -544,27 +573,68 @@ def for_session(
     A new estimate is made when none on record reaches the last session of
     the week before. If that fails, the newest older one is used and the
     failure is told; with none at all there is nothing to forecast with.
+
+    The week's estimate is made once, with one exception. Where the price
+    source returned no history for some of the names when it was made, the
+    source is asked for those names again at each later session (one small
+    request), and at the first at which it answers for any of them the
+    estimate is made again, whole, under a new version that says which one
+    it takes the place of. It is kept only if it has a name the earlier one
+    lacked; the earlier one stays on disk, since forecasts name the version
+    they were made from. Nothing is told when a hole stays a hole: the
+    estimate on record says it already.
     """
     wanted = due_cutoff(session)
     have = store.latest(cutoff_by=wanted)
+    replaces = None
     if have is not None and have.cutoff == wanted:
-        return have, False, ""
+        if not _answers_now(provider, have):
+            return have, False, ""
+        replaces = have.version
     try:
-        params = estimate(provider, tickers, wanted, version=store.next_version(), now=now, previous=have, known=known)
+        params = estimate(provider, tickers, wanted, version=store.next_version(), now=now, previous=have,
+                          known=known, replaces=replaces)
     except ForecastError as e:
+        if replaces is not None:
+            return have, False, ""
         if have is None:
             return None, False, f"No parameters could be estimated on data to {wanted}. {e}"
         return have, False, (
             f"This week's parameters could not be estimated on data to {wanted} ({e}) "
             f"Version {have.version}, on data to {have.cutoff}, is used instead."
         )
+    if replaces is not None and not set(have.unanswered) - set(params.unanswered):
+        return have, False, ""              # made again, and no hole was filled: what stands, stands
     try:
         store.save(params)
     except FileExistsError:
         # Another process estimated at the same moment. Its estimate stands, and this one is dropped.
         there = store.latest(cutoff_by=wanted)
-        if there is not None and there.cutoff == wanted:
+        if there is not None and there.cutoff == wanted and there.version != replaces:
             return there, False, ""
         params = params.model_copy(update={"version": store.next_version()})
         store.save(params)
     return params, True, ""
+
+
+def _has_history(frame: pd.DataFrame | None, cutoff: date) -> bool:
+    """Whether the source returned any bar at all up to the cut-off. One bar is an answer: too little, not none."""
+    return frame is not None and bool((frame.index <= cutoff).any())
+
+
+def _answers_now(provider, have: Params) -> bool:
+    """Whether the price source now has history for a name it returned none for when `have` was estimated.
+
+    One request for those names alone. A name the source truly has nothing on (delisted, say) is asked for
+    like this at every close meeting for the rest of its week, and the provider asks for it twice more each
+    time: some seconds a meeting, for at most a week, which is the price of not telling such a name from one
+    the source dropped by chance.
+    """
+    if not have.unanswered:
+        return False
+    try:
+        bars = provider.daily_bars(
+            list(have.unanswered), _years_before(have.cutoff, have.settings.history_years), have.cutoff)
+    except DataError:
+        return False
+    return any(_has_history(frame, have.cutoff) for frame in bars.values())

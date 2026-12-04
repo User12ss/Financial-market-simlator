@@ -376,6 +376,11 @@ def _one(
     seed: int, paths: int, target_r: float,
 ) -> tuple[TickerForecast, np.ndarray, np.ndarray, np.ndarray]:
     series = params.series.get(subject.ticker)
+    if series is None and subject.ticker in params.unanswered:
+        raise ForecastError(
+            f"version {params.version} of the parameters has nothing on it: the price source returned no history "
+            "for it when they were estimated. It is asked for again at each close meeting."
+        )
     if series is None:
         raise ForecastError(
             f"version {params.version} of the parameters has nothing on it: it was not in the estimate, "

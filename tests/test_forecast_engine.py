@@ -402,6 +402,17 @@ def test_a_name_that_cannot_be_forecast_is_named_with_the_reason_and_the_rest_go
     ]
 
 
+def test_a_name_the_price_source_left_out_of_the_estimate_is_said_to_be_that():
+    market = noise(0.01, seed=1)
+    params = hand_params([plain("OK")]).model_copy(update={"unanswered": ["LEFT"]})
+    good = market + noise(0.01, seed=2)
+    result = run(params, MONDAY, market, {}, [Subject("OK", 100.0, good), Subject("LEFT", 100.0, good)], seed=1, paths=2000)
+    assert [item.ticker for item in result.tickers] == ["OK"]
+    assert result.problems == [
+        "LEFT: version 1 of the parameters has nothing on it: the price source returned no history for it when they "
+        "were estimated. It is asked for again at each close meeting."]
+
+
 def test_a_sector_fund_missing_from_the_snapshot_stops_the_names_tied_to_it():
     market = noise(0.01, seed=1)
     params = hand_params([plain("XLK", quote_type="ETF"), plain("TIED", sector="XLK", sector_loading=1.0)])

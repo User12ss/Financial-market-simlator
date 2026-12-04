@@ -9,6 +9,8 @@ fundamentals and headlines, and FRED's public CSV endpoint for macro series.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 
@@ -17,11 +19,25 @@ import pandas as pd
 
 from data.models import Fundamentals, NewsItem
 
+log = logging.getLogger(__name__)
+
 # yfinance reports failures on its own logger as well as by returning nothing.
 # Failures are turned into snapshot issues here, so its log lines are noise.
+# What it gave as its reason for a name is read from where it keeps it, and
+# said in one line of our own (see YFinanceProvider.daily_bars).
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 BAR_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume", "dividends", "splits"]
+
+# A request for many names comes back with what the source managed to get and
+# nothing for the rest. The names left out are asked for again this many times,
+# one after another, each time after a longer wait. More names than
+# BARS_ONE_BY_ONE left out is not a patchy answer but a source that hardly
+# answered (the line is down, say): those are asked for again all at once, so
+# that a dead line costs seconds and not a wait on each name in turn.
+BARS_ASKED_AGAIN = 2
+BARS_WAIT_SECONDS = 2.0
+BARS_ONE_BY_ONE = 25
 
 
 class DataError(RuntimeError):
@@ -100,6 +116,18 @@ def normalize_download(frame: pd.DataFrame | None, symbols: list[str]) -> dict[s
     return result
 
 
+def _with_reasons(names: list[str], why: dict[str, str]) -> str:
+    """The names with the reason given for each, names that share a reason named together.
+
+    A reason is the library's own text, so it is put on one line and cut to a length a log can hold.
+    """
+    by_reason: dict[str, list[str]] = {}
+    for name in sorted(names):
+        reason = " ".join(why.get(name.upper(), "no reason given").split())[:200]
+        by_reason.setdefault(reason, []).append(name)
+    return "; ".join(f"{', '.join(group)}: {reason}" for reason, group in by_reason.items())
+
+
 class YFinanceProvider:
     """Prices, fundamentals, earnings dates and headlines from Yahoo Finance.
 
@@ -108,20 +136,62 @@ class YFinanceProvider:
     depends on it.
     """
 
-    def daily_bars(self, symbols: list[str], start: date, end: date) -> dict[str, pd.DataFrame]:
-        import yfinance as yf
+    def __init__(self, sleep: Callable[[float], None] = time.sleep) -> None:
+        self._sleep = sleep
 
+    def daily_bars(self, symbols: list[str], start: date, end: date) -> dict[str, pd.DataFrame]:
+        """Daily bars per symbol, the symbols the source has nothing on left out.
+
+        One request for all of them at once. The source answers such a
+        request with what it managed to get and is silent on the rest: twice
+        in November 2026 that was a different quarter of seventy names, each
+        with years of history. So the names left out are asked for again,
+        one after another (all at once where there are many), before they
+        are taken to have no data; and what happened is said in one line of
+        the log, with the library's reason.
+        """
         if not symbols:
             return {}
+        bars, why = self._download(symbols, start, end, threads=True)
+        left = [symbol for symbol in symbols if symbol not in bars]
+        if left:
+            first, at_first, requests = len(left), _with_reasons(left, why), 1
+            for turn in range(1, BARS_ASKED_AGAIN + 1):
+                self._sleep(BARS_WAIT_SECONDS * turn)
+                requests += 1
+                try:
+                    more, why = self._download(left, start, end, threads=len(left) > BARS_ONE_BY_ONE)
+                except DataError as e:
+                    more, why = {}, {symbol.upper(): str(e) for symbol in left}
+                bars.update(more)
+                left = [symbol for symbol in left if symbol not in bars]
+                if not left:
+                    break
+            outcome = (f"still none after {requests} request(s) for {_with_reasons(left, why)}" if left
+                       else f"all came back, after {requests} request(s)")
+            log.warning("Price source: no daily bars for %d of %d name(s) at the first request (%s). Asked again: %s.",
+                        first, len(symbols), at_first, outcome)
+        return {symbol: bars[symbol][(bars[symbol].index >= start) & (bars[symbol].index <= end)]
+                for symbol in symbols if symbol in bars}
+
+    def _download(
+        self, symbols: list[str], start: date, end: date, *, threads: bool,
+    ) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+        """One request: the bars of the names it brought, and the library's reason for each name it did not."""
+        import yfinance as yf
+
         try:
             frame = yf.download(
                 symbols, start=start, end=end + timedelta(days=1), auto_adjust=False, actions=True,
-                group_by="ticker", progress=False, threads=True,
+                group_by="ticker", progress=False, threads=threads,
             )
         except Exception as e:
             raise DataError(f"Yahoo Finance price download failed: {e}") from e
-        bars = normalize_download(frame, symbols)
-        return {symbol: part[(part.index >= start) & (part.index <= end)] for symbol, part in bars.items()}
+        # Where the library keeps why a name failed, under the symbol in capitals. It promises no such
+        # thing: where it is not there, the names are asked for again all the same and no reason is given.
+        said = getattr(getattr(yf, "shared", None), "_ERRORS", None)
+        reasons = {str(symbol).upper(): str(reason) for symbol, reason in said.items()} if isinstance(said, dict) else {}
+        return normalize_download(frame, symbols), reasons
 
     def fundamentals(self, symbol: str) -> Fundamentals:
         import yfinance as yf

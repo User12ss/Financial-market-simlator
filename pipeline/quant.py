@@ -164,15 +164,19 @@ def parameters_line(params: Params) -> Line:
     model = params.regime
     states = ", ".join(f"{vol * 100:.2f}% a day when {name}" for name, vol in zip(model.names, model.vols))
     own = " and ".join(f"{value:.2f}" for value in params.state_vol)
-    text = (f"The week's parameters were estimated: version {params.version}, on data to {params.cutoff}, "
-            f"for {len(params.series)} name(s) and sector fund(s). The index moves {states}; a name's own moves "
-            f"are {own} times their usual size in those states.")
+    again = params.replaces is not None
+    text = (f"The week's parameters were estimated{' again' if again else ''}: version {params.version}, on data "
+            f"to {params.cutoff}, for {len(params.series)} name(s) and sector fund(s). The index moves {states}; a "
+            f"name's own moves are {own} times their usual size in those states.")
     if params.problems:
         text += f" {len(params.problems)} note(s) on what could not be estimated are kept with them."
+    if again:
+        text += f" They take the place of version {params.replaces}, which the price source had left names out of."
     return Line("forecast_parameters", text, {
         "version": params.version, "cutoff": params.cutoff.isoformat(), "names": len(params.series),
         "states": model.names, "regime": model.model_dump(), "state_vol": params.state_vol,
-        "market_days": params.market_days, "problems": params.problems,
+        "market_days": params.market_days, "problems": params.problems, "unanswered": params.unanswered,
+        "replaces": params.replaces,
     })
 
 

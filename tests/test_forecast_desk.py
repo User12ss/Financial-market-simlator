@@ -384,6 +384,55 @@ def test_when_this_weeks_estimate_fails_last_weeks_parameters_are_used_and_that_
     assert desk.journal.forecast_set(ARM, date(2026, 11, 30)).params_version == 1
 
 
+class LeavesOut:
+    """The made-up market, silent on the names in `left_out` in any request for more than two years of history:
+    the weekly estimate's, and not the day's snapshot's. What the real source did on 2026-11-24 and 2026-11-30."""
+
+    def __init__(self, inner, left_out) -> None:
+        self.inner, self.left_out = inner, set(left_out)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def daily_bars(self, symbols, start, end):
+        bars = self.inner.daily_bars(symbols, start, end)
+        if (end - start).days > 730:
+            for symbol in self.left_out:
+                bars.pop(symbol, None)
+        return bars
+
+
+def test_a_name_the_source_left_out_of_mondays_estimate_is_forecast_from_the_day_the_source_answers(tmp_path):
+    market = LeavesOut(MadeUpMarket(rising_names(), end=FAR), {"RISE"})
+    desk = forecast_desk(tmp_path, ny(23, 18, 30), market=market)
+    store = ParamStore(tmp_path / "forecast")
+
+    monday = hold(desk, ny(23, 18, 30))
+    assert monday.status == "ok" and store.load(1).unanswered == ["RISE"]
+    assert said(desk, monday.run_id, "forecast_parameters")[0].remark.startswith(
+        "The week's parameters were estimated: version 1, on data to 2026-11-20, for 14 name(s)")
+    assert [event.remark for event in said(desk, monday.run_id, "forecast_problem")] == [
+        "Not forecast. RISE: version 1 of the parameters has nothing on it: the price source returned no history for "
+        "it when they were estimated. It is asked for again at each close meeting."]
+
+    tuesday = hold(desk, ny(24, 18, 30))                          # asked again, and the source is still silent
+    assert store.versions() == [1] and said(desk, tuesday.run_id, "forecast_parameters") == []
+    assert "RISE" not in [event.ticker for event in said(desk, tuesday.run_id, "forecast")]
+
+    market.left_out.clear()
+    wednesday = hold(desk, ny(25, 18, 30))                        # it answers: the estimate is made again, and said
+    [line] = said(desk, wednesday.run_id, "forecast_parameters")
+    assert line.remark.startswith(
+        "The week's parameters were estimated again: version 2, on data to 2026-11-20, for 15 name(s)")
+    assert line.remark.endswith("They take the place of version 1, which the price source had left names out of.")
+    assert (line.payload["replaces"], line.payload["unanswered"]) == (1, [])
+    assert store.versions() == [1, 2] and store.load(2).unanswered == []
+    assert "RISE" in [event.ticker for event in said(desk, wednesday.run_id, "forecast")]
+    assert said(desk, wednesday.run_id, "forecast_problem") == []
+    # Each day's forecast names the version it was made from, and the first one is still there to read.
+    assert [desk.journal.forecast_set(ARM, day).params_version for day in (MONDAY, TUESDAY, WEDNESDAY)] == [1, 1, 2]
+
+
 def test_a_name_the_parameters_do_not_know_is_named_and_the_rest_are_forecast(tmp_path):
     names = rising_names()
     desk = forecast_desk(tmp_path, ny(23, 18, 30), names=names)

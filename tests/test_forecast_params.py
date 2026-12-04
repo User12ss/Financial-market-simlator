@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -243,15 +244,46 @@ def test_one_state_has_nothing_to_multiply_and_a_state_hardly_seen_borrows_the_i
 
 # ── What cannot be estimated is left out, in words ───────────────────────────
 
-def test_a_name_without_usable_history_is_left_out_and_said(market):
+def test_a_name_the_source_returns_nothing_for_is_left_out_and_put_down_as_unanswered(market):
     short = planted()
     short.missing = {"CALM"}
     found = estimate(short, ["ACME", "CALM", "NEVER"], END, version=1, now=NOW, settings=SETTINGS)
     assert "ACME" in found.series and "CALM" not in found.series and "NEVER" not in found.series
-    assert any(problem.startswith("CALM has 0 daily returns") for problem in found.problems)
-    assert any(problem.startswith("NEVER has 0 daily returns") for problem in found.problems)
+    # Said as what it is. "0 daily returns; 250 are needed" read as a name too young to use, and for a
+    # week in November 2026 it was written of seventeen names with five years of history each.
+    assert "CALM: the price source returned no history for it up to 2026-11-20." in found.problems
+    assert "NEVER: the price source returned no history for it up to 2026-11-20." in found.problems
+    assert found.unanswered == ["CALM", "NEVER"]
     # And the source is asked nothing more about a name that cannot be used anyway.
     assert not {"CALM", "NEVER"} & set(short.asked["facts"] + short.asked["reports"])
+    assert estimate(planted(), ["ACME", "CALM"], END, version=1, now=NOW, settings=SETTINGS).unanswered == []
+
+
+def test_a_name_the_source_gives_a_single_bar_for_was_answered_and_has_too_little():
+    class OneBar:
+        def __init__(self, inner):
+            self.inner, self.fundamentals, self.earnings_reports = inner, inner.fundamentals, inner.earnings_reports
+
+        def daily_bars(self, symbols, start, end):
+            bars = self.inner.daily_bars(symbols, start, end)
+            if "CALM" in bars:
+                bars["CALM"] = bars["CALM"].iloc[-1:]
+            return bars
+
+    found = estimate(OneBar(planted()), ["ACME", "CALM"], END, version=1, now=NOW, settings=SETTINGS)
+    assert found.unanswered == [] and "CALM" not in found.series
+    assert "CALM has 0 daily returns up to 2026-11-20; 250 are needed." in found.problems
+
+
+def test_a_sector_fund_the_source_returns_nothing_for_is_unanswered_and_its_names_go_without_it():
+    holed = planted()
+    holed.missing = {"XLK"}
+    found = estimate(holed, ["ACME", "CALM"], END, version=1, now=NOW, settings=SETTINGS)
+    assert found.unanswered == ["XLK"] and "XLK" not in found.series
+    assert "XLK: the price source returned no history for it up to 2026-11-20." in found.problems
+    acme = found.series["ACME"]
+    assert acme.sector == "" and acme.notes == ["Its sector fund XLK has no usable history: only the market factor is used."]
+    assert found.series["CALM"].sector == "XLP"
 
 
 def test_an_unknown_sector_leaves_the_market_as_the_only_factor(market):
@@ -309,6 +341,7 @@ def test_a_names_history_is_counted_up_to_the_cutoff_and_no_further():
     assert "ACME" not in found.series
     assert f"ACME has 200 daily returns up to {cutoff}; 250 are needed." in found.problems
     assert young.asked["facts"] == [] and young.asked["reports"] == []
+    assert found.unanswered == []                               # the source answered: there is too little, which is another matter
 
 
 def test_the_same_data_gives_the_same_parameters_to_the_last_digit(market, estimated):
@@ -328,6 +361,24 @@ def test_what_the_snapshot_and_last_weeks_estimate_know_is_not_fetched_again(mar
     estimate(told, ["ACME", "CALM"], END, version=1, now=NOW, settings=SETTINGS,
              known={"ACME": ("Technology", "EQUITY"), "CALM": ("Consumer Defensive", "EQUITY")})
     assert told.asked["facts"] == []
+
+
+def test_a_sector_a_missing_fund_cost_a_name_is_not_carried_into_the_next_estimate(estimated):
+    """In the real files eight names went without their sector for a second week. The first week's estimate had
+    lost their funds and put the names down with none; the second, which had the funds, took that for what the
+    source had said of the names."""
+    holed = planted()
+    holed.missing = {"XLK"}
+    first = estimate(holed, ["ACME", "CALM", "SPDR"], END, version=1, now=NOW, settings=SETTINGS)
+    assert first.series["ACME"].sector == "" and first.series["ACME"].sector_known
+
+    fresh = planted()
+    second = estimate(fresh, ["ACME", "CALM", "SPDR"], END, version=2, now=NOW, settings=SETTINGS, previous=first)
+
+    assert second.series["ACME"].sector == "XLK" and second.series["ACME"].notes == []
+    # Asked again about the names the first shows with no sector, and about no other.
+    assert fresh.asked["facts"] == ["ACME", "SPDR"]
+    assert second.series == estimated.series
 
 
 def test_report_dates_that_cannot_be_refreshed_stay_as_they_were_and_that_is_said(estimated):
@@ -397,6 +448,131 @@ def test_when_this_weeks_estimate_fails_last_weeks_is_used_and_that_is_said(tmp_
     assert params is None and not new and problem.startswith("No parameters could be estimated on data to 2026-11-27.")
 
 
+# ── A hole the source left is filled when the source answers ─────────────────
+#
+# Within a week the parameters do not move, with one exception. An estimate the price source left names out
+# of is made again, whole, at the first later session at which the source answers for one of them: a week
+# without a forecast for a quarter of the names was the worse of the two.
+
+def test_a_name_the_source_left_out_is_asked_for_at_each_later_session_and_nothing_else_is(tmp_path):
+    store, market = ParamStore(tmp_path), planted()
+    market.missing = {"CALM"}
+    first, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)
+    assert new and first.unanswered == ["CALM"] and first.replaces is None
+    asked = len(market.asked["bars"])
+
+    for day in (24, 25):
+        again, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, day), now=NOW)
+        assert again == first and not new and problem == ""
+    assert store.versions() == [1]
+    assert market.asked["bars"][asked:] == [["CALM"], ["CALM"]]   # one small request a session, and no estimate
+    assert market.asked["ends"][asked:] == [END, END]              # for its history up to the same cut-off
+
+
+def test_when_the_source_answers_for_what_it_left_out_the_estimate_is_made_again_whole(tmp_path):
+    store, market = ParamStore(tmp_path), planted()
+    market.missing = {"CALM", "XLK"}
+    first = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)[0]
+    assert first.unanswered == ["CALM", "XLK"] and first.series["ACME"].sector == ""
+    market.missing = set()
+
+    second, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    assert new and problem == "" and (second.version, second.cutoff, second.replaces) == (2, END, 1)
+    assert second.unanswered == [] and "CALM" in second.series and "XLK" in second.series
+    assert second.series["ACME"].sector == "XLK"                  # its sector fund is back, and it is used again
+    assert store.versions() == [1, 2] and store.load(1) == first  # what the earlier forecasts were made from is kept
+    # It is the estimate that would have been made had the source answered the first time.
+    whole = estimate(planted(), ["ACME", "CALM"], END, version=2, now=NOW)
+    assert second.series == whole.series and second.state_vol == whole.state_vol and second.regime == whole.regime
+    # And the week goes on with it, with nothing more asked.
+    asked = len(market.asked["bars"])
+    third, new, _ = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 25), now=NOW)
+    assert third == second and not new and len(market.asked["bars"]) == asked
+
+
+class Fickle:
+    """A source that answers for CALM when asked for it alone and leaves it out of every larger request."""
+
+    def __init__(self, inner) -> None:
+        self.inner, self.asked = inner, inner.asked
+        self.fundamentals, self.earnings_reports = inner.fundamentals, inner.earnings_reports
+
+    def daily_bars(self, symbols, start, end):
+        bars = self.inner.daily_bars(symbols, start, end)
+        if list(symbols) != ["CALM"]:
+            bars.pop("CALM", None)
+        return bars
+
+
+def test_an_estimate_made_again_that_fills_no_hole_is_not_kept(tmp_path):
+    store, market = ParamStore(tmp_path), Fickle(planted())
+    first = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)[0]
+    assert first.unanswered == ["CALM"]
+
+    again, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    assert again == first and not new and problem == "" and store.versions() == [1]
+
+
+class NoIndex:
+    """A source that answers for the names and, once `down`, fails when asked for the index."""
+
+    def __init__(self, inner) -> None:
+        self.inner, self.asked, self.down = inner, inner.asked, False
+        self.fundamentals, self.earnings_reports = inner.fundamentals, inner.earnings_reports
+
+    def daily_bars(self, symbols, start, end):
+        if self.down and list(symbols) == [P.MARKET]:
+            raise P.DataError("Yahoo Finance price download failed: scripted outage")
+        return self.inner.daily_bars(symbols, start, end)
+
+
+def test_an_estimate_made_again_that_fails_changes_nothing_and_is_not_told_as_the_weeks_failing(tmp_path):
+    inner = planted()
+    store, market = ParamStore(tmp_path), NoIndex(inner)
+    inner.missing = {"CALM"}
+    first = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)[0]
+    inner.missing, market.down = set(), True
+
+    again, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    # The week has its parameters: what could not be done is tried again at the next session, and that is all.
+    assert again == first and not new and problem == "" and store.versions() == [1]
+    assert inner.asked["bars"][-1] == ["CALM"]                    # the source answered for it, and then the index failed
+
+
+def test_a_source_that_is_down_when_a_hole_is_looked_into_leaves_the_estimate_as_it_stands(tmp_path):
+    store, market = ParamStore(tmp_path), planted()
+    market.missing = {"CALM"}
+    first = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)[0]
+    market.fail = True
+
+    again, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    assert again == first and not new and problem == "" and store.versions() == [1]
+
+
+def test_an_estimate_from_before_holes_were_put_down_is_read_as_having_none(tmp_path, estimated):
+    store = ParamStore(tmp_path)
+    path = store.save(estimated)
+    old = {key: value for key, value in json.loads(path.read_text()).items() if key not in ("unanswered", "replaces")}
+    path.write_text(json.dumps(old))
+    assert store.load(1).unanswered == [] and store.load(1).replaces is None
+
+
+def test_the_seat_says_so_when_the_weeks_parameters_were_made_again_to_fill_a_hole(estimated):
+    from pipeline.quant import parameters_line
+
+    again = parameters_line(estimated.model_copy(update={"version": 3, "replaces": 2}))
+    assert again.remark.startswith("The week's parameters were estimated again: version 3, on data to 2026-11-20, for ")
+    assert again.remark.endswith(" They take the place of version 2, which the price source had left names out of.")
+    assert again.payload["replaces"] == 2
+    first = parameters_line(estimated)
+    assert first.remark.startswith("The week's parameters were estimated: version 1,") and "take the place" not in first.remark
+    assert first.payload["replaces"] is None
+
+
 def test_settings_come_from_the_configuration(monkeypatch):
     monkeypatch.setattr(P.config, "FORECAST_STATES", 3)
     monkeypatch.setattr(P.config, "FORECAST_JUMP_SIGMAS", 5.0)
@@ -461,6 +637,40 @@ def test_two_estimates_at_the_same_moment_end_as_one_version(tmp_path, estimated
     params, new, problem = for_session(store, planted(), ["ACME"], date(2026, 11, 23), now=NOW)
     assert (params.version, params.cutoff, new) == (2, END, True)
     assert ParamStore(apart).versions() == [1, 2] and ParamStore(apart).load(2) == params
+
+
+class Taken(Raced):
+    """A store in which another process takes the next number just before this one saves. What is on record
+    is seen as it is from the first look."""
+
+    latest = ParamStore.latest
+
+
+def test_a_hole_is_filled_all_the_same_where_another_process_took_the_number_for_another_week(tmp_path, estimated):
+    market = planted()
+    market.missing = {"CALM"}
+    for_session(ParamStore(tmp_path), market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)
+    market.missing = set()
+
+    store = Taken(tmp_path, estimated.model_copy(update={"cutoff": date(2026, 11, 13)}))
+    params, new, problem = for_session(store, market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    assert new and problem == "" and (params.version, params.cutoff, params.replaces) == (3, END, 1)
+    assert params.unanswered == [] and ParamStore(tmp_path).versions() == [1, 2, 3]
+    assert ParamStore(tmp_path).load(2).cutoff == date(2026, 11, 13) and ParamStore(tmp_path).load(3) == params
+
+
+def test_two_processes_filling_the_same_hole_at_the_same_moment_end_as_one_version(tmp_path, estimated):
+    market = planted()
+    market.missing = {"CALM"}
+    for_session(ParamStore(tmp_path), market, ["ACME", "CALM"], date(2026, 11, 23), now=NOW)
+    market.missing = set()
+
+    theirs = estimated.model_copy(update={"replaces": 1, "problems": ["written by the other process"]})
+    params, new, problem = for_session(Taken(tmp_path, theirs), market, ["ACME", "CALM"], date(2026, 11, 24), now=NOW)
+
+    assert (params.version, new, problem) == (2, False, "") and params.problems == ["written by the other process"]
+    assert ParamStore(tmp_path).versions() == [1, 2]
 
 
 class OneFreakDay:

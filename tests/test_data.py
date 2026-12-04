@@ -198,6 +198,143 @@ def test_session_dates_survive_a_time_zone_aware_index():
     assert normalize_download(frame, ["AAPL"])["AAPL"].index[-1] == SESSION
 
 
+# The price source answers a request for many names with what it managed to get, and says nothing of the
+# rest. On 2026-11-24 and again on 2026-11-30 it left out a different quarter of seventy names, every one of
+# which it had five years of history for when asked later.
+
+class PatchyDownload:
+    """Stands in for yfinance.download. `drops` says, request by request, which symbols come back empty;
+    `fails` which requests raise. A symbol that comes back empty is in the frame with no prices, and its
+    reason is where the library keeps it."""
+
+    def __init__(self, monkeypatch, drops=(), fails=(), reasons=None) -> None:
+        import yfinance
+        self.shared, self.drops, self.fails, self.reasons = yfinance.shared, list(drops), set(fails), reasons or {}
+        self.requests: list[tuple[list[str], bool]] = []
+        monkeypatch.setattr(yfinance, "download", self)
+        monkeypatch.setattr(yfinance.shared, "_ERRORS", {}, raising=False)
+
+    def __call__(self, symbols, **options):
+        number = len(self.requests)
+        self.requests.append((list(symbols), options["threads"]))
+        if number in self.fails:
+            raise ConnectionError("the line dropped")
+        dropped = set(self.drops[number]) if number < len(self.drops) else set()
+        self.shared._ERRORS = {s: self.reasons.get(s, "ReadTimeout('timed out')") for s in symbols if s in dropped}
+        prices = raw_download()["AAPL"]
+        return pd.concat({s: prices * float("nan") if s in dropped else prices for s in symbols}, axis=1)
+
+
+def patient_provider():
+    waits: list[float] = []
+    return YFinanceProvider(sleep=waits.append), waits
+
+
+def test_a_bulk_download_that_brings_every_name_is_one_request_and_no_wait(monkeypatch, caplog):
+    source = PatchyDownload(monkeypatch)
+    provider, waits = patient_provider()
+
+    bars = provider.daily_bars(["AAPL", "MSFT"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT"] and bars["MSFT"].index[-1] == SESSION
+    assert source.requests == [(["AAPL", "MSFT"], True)] and waits == [] and caplog.records == []
+
+
+def test_names_a_bulk_download_leaves_out_are_asked_for_again_one_after_another(monkeypatch, caplog):
+    source = PatchyDownload(monkeypatch, drops=[{"MSFT", "NVDA"}, {"NVDA"}])
+    provider, waits = patient_provider()
+
+    with caplog.at_level("WARNING", logger="data.providers"):
+        bars = provider.daily_bars(["AAPL", "MSFT", "NVDA"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT", "NVDA"]
+    assert all(frame.index[-1] == SESSION and list(frame.columns) == BAR_COLUMNS for frame in bars.values())
+    # The names left out, and only those; one at a time, not all at once again; a longer wait each time.
+    assert source.requests == [(["AAPL", "MSFT", "NVDA"], True), (["MSFT", "NVDA"], False), (["NVDA"], False)]
+    assert waits == [2.0, 4.0]
+    # One line for the log, with what the library gave as its reason: names that share a reason share a mention.
+    assert [record.getMessage() for record in caplog.records] == [
+        "Price source: no daily bars for 2 of 3 name(s) at the first request (MSFT, NVDA: ReadTimeout('timed out')). "
+        "Asked again: all came back, after 3 request(s)."]
+
+
+def test_asking_stops_as_soon_as_every_name_has_come_back(monkeypatch, caplog):
+    source = PatchyDownload(monkeypatch, drops=[{"MSFT"}])
+    provider, waits = patient_provider()
+
+    with caplog.at_level("WARNING", logger="data.providers"):
+        bars = provider.daily_bars(["AAPL", "MSFT"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT"]
+    assert source.requests == [(["AAPL", "MSFT"], True), (["MSFT"], False)] and waits == [2.0]
+    assert caplog.records[0].getMessage().endswith("Asked again: all came back, after 2 request(s).")
+
+
+def test_a_name_the_source_never_answers_for_is_left_out_after_two_more_requests_and_that_is_logged(monkeypatch, caplog):
+    gone = "YFPricesMissingError('possibly delisted; no price data found')"
+    source = PatchyDownload(monkeypatch, drops=[{"GONE", "MSFT"}, {"GONE"}, {"GONE"}, {"GONE"}], reasons={"GONE": gone})
+    provider, waits = patient_provider()
+
+    with caplog.at_level("WARNING", logger="data.providers"):
+        bars = provider.daily_bars(["AAPL", "GONE", "MSFT"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT"]
+    assert source.requests == [(["AAPL", "GONE", "MSFT"], True), (["GONE", "MSFT"], False), (["GONE"], False)]
+    assert waits == [2.0, 4.0]
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Price source: no daily bars for 2 of 3 name(s) at the first request (GONE: {gone}; MSFT: ReadTimeout('timed "
+        f"out')). Asked again: still none after 3 request(s) for GONE: {gone}."]
+
+
+def test_a_source_that_hardly_answered_is_asked_again_all_at_once_and_not_name_by_name(monkeypatch):
+    """A line that is down fails every name. One by one, each would be waited on in turn."""
+    names = [f"N{number:02d}" for number in range(40)]
+    many, few = set(names[:26]), set(names[:25])
+    source = PatchyDownload(monkeypatch, drops=[many, few])
+    provider, waits = patient_provider()
+
+    bars = provider.daily_bars(names, date(2026, 1, 1), SESSION)
+
+    assert list(bars) == names                                     # in the order asked for, whenever each came
+    assert [(len(symbols), threads) for symbols, threads in source.requests] == [(40, True), (26, True), (25, False)]
+    assert source.requests[1][0] == names[:26] and waits == [2.0, 4.0]
+
+
+def test_a_later_request_that_fails_loses_nothing_the_first_one_brought(monkeypatch, caplog):
+    source = PatchyDownload(monkeypatch, drops=[{"MSFT"}], fails={1})
+    provider, waits = patient_provider()
+
+    with caplog.at_level("WARNING", logger="data.providers"):
+        bars = provider.daily_bars(["AAPL", "MSFT"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT"] and len(source.requests) == 3 and waits == [2.0, 4.0]
+    assert "all came back, after 3 request(s)" in caplog.records[0].getMessage()
+
+
+def test_a_first_request_that_fails_outright_is_an_error_as_before(monkeypatch):
+    source = PatchyDownload(monkeypatch, fails={0})
+    provider, waits = patient_provider()
+
+    with pytest.raises(DataError, match="Yahoo Finance price download failed: the line dropped"):
+        provider.daily_bars(["AAPL"], date(2026, 1, 1), SESSION)
+    assert len(source.requests) == 1 and waits == []
+
+
+def test_a_library_that_keeps_no_reasons_is_asked_again_all_the_same(monkeypatch, caplog):
+    import yfinance
+
+    source = PatchyDownload(monkeypatch, drops=[{"MSFT"}])
+    monkeypatch.delattr(yfinance, "shared")
+    source.shared = type("Elsewhere", (), {})()                     # the stand-in writes its reasons where nobody reads
+
+    provider, _ = patient_provider()
+    with caplog.at_level("WARNING", logger="data.providers"):
+        bars = provider.daily_bars(["AAPL", "MSFT"], date(2026, 1, 1), SESSION)
+
+    assert sorted(bars) == ["AAPL", "MSFT"]
+    assert "(MSFT: no reason given)" in caplog.records[0].getMessage()
+
+
 def fred_with(handler) -> FredProvider:
     return FredProvider(client=httpx.Client(transport=httpx.MockTransport(handler)))
 
