@@ -3,14 +3,14 @@
 
 import { el, clear, getJSON, empty } from "./dom.js";
 import { hearEvent, hearRun, newLive, reconnected } from "./live.js";
-import { overviewPage, roomPage, decisionsPage, bookPage, evaluationPage, replayPage, statusPage } from "./pages.js";
+import { overviewPage, roomPage, decisionsPage, bookPage, peoplePage, evaluationPage, replayPage, statusPage } from "./pages.js";
 import { tickerTape } from "./tape.js";
 import { english, localize, setLang, t } from "./i18n.js";
 
 const TABS = [
   ["overview", t("总览"), overviewPage], ["room", t("会议室"), roomPage], ["decisions", t("决策"), decisionsPage],
-  ["book", t("持仓和订单"), bookPage], ["evaluation", t("评估"), evaluationPage], ["replay", t("回放"), replayPage],
-  ["status", t("运行状态"), statusPage],
+  ["book", t("持仓和订单"), bookPage], ["people", t("人物"), peoplePage], ["evaluation", t("评估"), evaluationPage],
+  ["replay", t("回放"), replayPage], ["status", t("运行状态"), statusPage],
 ];
 const REFRESH_MS = 20000;
 const RETRY_MS = 5000;

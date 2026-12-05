@@ -167,3 +167,31 @@ test("in English the desk's plans speak English, and what was recorded is word f
     assert.deepEqual(everything(plansSection(none)).filter((text) => HAN.test(String(text))), []);
   }
 });
+
+test("in English the people page speaks English, and what was recorded is word for word what it was", async () => {
+  const { PEOPLE, JUDGMENTS, LEFT, NO_CHANGE } = await import("./people_fixture.mjs");
+  const { lagText, oddsCaption, peopleSection, signText, stateText } = await import("../../dashboard/static/js/people.js");
+  assert.deepEqual(["happened", "missed", "pending", "unread", "cannot_be_judged", "not_reached", "none"].map(stateText), [
+    "Borne out by public information", "Did not happen in time", "Still waiting", "Due, but the ledger has not read it whole",
+    "Cannot be judged, not scored", "Not reached: the link before it did not happen", "No ruling on record"]);
+  assert.deepEqual(JUDGMENTS.map(signText), [
+    "SEC filing: a director or senior officer leaves, is elected or is appointed", "A later headline with subpoena / probe",
+    "SEC filing: a holder of more than 5% files a first Schedule 13D", "No sign code can look for: not scored",
+    "SEC filing: a change of auditor"]);
+  assert.equal(signText({ sign: "headline", sign_keywords: [] }), "A later headline, but the record holds no word to look for");
+  assert.deepEqual([oddsCaption(JUDGMENTS[0]), oddsCaption(JUDGMENTS[1]), lagText(JUDGMENTS[1])],
+    ["Its own probability", "Given that link (1) happens", "Within 15 session(s), by 2026-12-08"]);
+
+  const section = peopleSection(PEOPLE);
+  assert.deepEqual(everything(section).filter((text) => HAN.test(String(text))), []);
+  assert.equal(words(wearing(section, "people-head")[0]), "UPAClose meeting of 2026-11-17fake/scriptedReplay this meeting →");
+  assert.equal(words(wearing(section, "tile")[2]), "Settled2Happened 1, did not happen 1");
+  assert.equal(words(wearing(section, "chain-arrow")[0]), "If it happens→");
+  for (const said of ["The finance chief is on her way out, and the board has only begun to look.", "She has told the company she is leaving.",
+    `A filing: ${LEFT}`, NO_CHANGE, "Names Whitfield, found in none of the entries it cites.", "UPA is sued over <b>pay</b>",
+    "UPA, 'The auditor resigns': its probability, 1.2, is not above 0 and below 1."]) assert.ok(everything(section).includes(said), said);
+  for (const arm of ["fake/a", "desk/fake/a"]) {
+    const none = peopleSection({ arm, meetings: 0, tally: null, give_up_days: 30, names: [] });
+    assert.deepEqual(everything(none).filter((text) => HAN.test(String(text))), []);
+  }
+});

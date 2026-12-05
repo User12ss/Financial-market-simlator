@@ -29,8 +29,10 @@ from journal.store import COMPLETED
 from forecast.scoring import card as forecast_card
 from models.evaluation import Evaluation
 from models.forecast import ForecastScore, ForecastSet
+from models.people import JudgmentScore, PeopleSet
 from models.planning import Contingency, Plan, Trigger
 from models.signals import SignalTable
+from pipeline.people import UNREAD_DAYS, tally as judgment_tally
 from pipeline.plans import acts, identity, unless_ahead
 from risk.gate import halted
 
@@ -43,6 +45,7 @@ TREND_SHOWN = 60                    # daily closes of a market series sent to th
 AFTER_SHOWN = 60                    # bars after a session, from later sessions' snapshots
 SNAPSHOTS_KEPT = SESSIONS_SHOWN + 2 # snapshots held in memory once read
 SAME_PRICE = 0.005                  # two snapshots agree on a day's close when they are this close (as a share of it)
+NOTES_SHOWN = 4                     # meetings at which the people seat spoke of a name, sent to the page: the latest ones
 # Not a status the journal holds. It is what the page calls a run that is on record as
 # running although the process that was running it no longer exists.
 INTERRUPTED = "interrupted"
@@ -682,6 +685,62 @@ class Reader:
                 })
         ended.sort(key=lambda item: (item["closed_on"], item["opened"]), reverse=True)
         return {"arm": arm, "has_plans": bool(by_plan), "standing": standing, "ended": ended}
+
+    # ── The human and organisation analyst ───────────────────────────────
+
+    def people(self, arm: str) -> dict:
+        """What the human and organisation analyst has said of each name, and what became of each judgment.
+
+        Read from the journal, where a close meeting of the desk keeps what the seat said and a later one
+        writes down what a judgment came to. Each name comes with the last few meetings at which the seat
+        spoke of it, the newest first, each whole: the people, the judgments with where each stands, the
+        entries it was shown. Nothing is worked out here beyond counting the scores on record, and a
+        judgment the journal holds no score for is given none. Only the desk has the seat.
+
+        The meeting before the latest matters as much as the latest: that is where a judgment borne out
+        is usually found. The filing that bears it out is news about the name, so the seat is asked about
+        the name again at the very meeting that settles it.
+        """
+        nothing = {"arm": arm, "meetings": 0, "tally": None, "give_up_days": UNREAD_DAYS, "names": []}
+        with self._db() as db:
+            tables = {row["name"] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('people_sets', 'judgment_scores')")}
+            if "people_sets" not in tables:
+                return nothing
+            kept = db.execute(
+                "SELECT set_json FROM people_sets WHERE arm = ? ORDER BY session_date DESC", (arm,)).fetchall()
+            rows = db.execute("SELECT score_json FROM judgment_scores WHERE arm = ?", (arm,)).fetchall() \
+                if "judgment_scores" in tables else []
+        if not kept:
+            return nothing
+        try:
+            meetings = [PeopleSet.model_validate_json(row["set_json"]) for row in kept]
+            scores = [JudgmentScore.model_validate_json(row["score_json"]) for row in rows]
+        except ValueError:
+            return nothing                          # written by another version of the program
+        standing = {(row.session_date.isoformat(), row.ticker, row.key): row for row in scores}
+        unscored = {"status": None, "happened": None, "judged_by": "", "brier": None, "scored_on": None}
+        names: dict[str, dict] = {}
+        for meeting in meetings:                    # the newest first: the first note met for a name is its latest
+            said = meeting.model_dump(mode="json")
+            for note in said["notes"]:
+                name = names.setdefault(note["ticker"], {"ticker": note["ticker"], "notes": [], "notes_total": 0})
+                name["notes_total"] += 1
+                if len(name["notes"]) >= NOTES_SHOWN:
+                    continue
+                judgments = []
+                for judgment in note["judgments"]:
+                    row = standing.get((said["session_date"], note["ticker"], judgment["key"]))
+                    judgments.append({**judgment, **(row.model_dump(mode="json", include=set(unscored)) if row else unscored)})
+                name["notes"].append({
+                    "session_date": said["session_date"], "run_id": said["run_id"], "asked_at": said["asked_at"],
+                    "model": said["model"], "remark": note["remark"], "shown": note["shown"], "people": note["people"],
+                    "refused": note["refused"], "judgments": judgments,
+                })
+        return {
+            "arm": arm, "meetings": len(meetings), "tally": judgment_tally(scores), "give_up_days": UNREAD_DAYS,
+            "names": list(names.values()),
+        }
 
     # ── How decisions changed from session to session ────────────────────
 

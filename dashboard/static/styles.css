@@ -249,6 +249,67 @@ a.chip { text-decoration: none; }
    there they may break onto a second line. In Chinese they are a few characters and stay on one. */
 :root:lang(en) .plan td:not(.said), :root:lang(en) .plan-ended td:not(.said):not(.num) { white-space: normal; }
 
+/* The 人物 page: one panel a name. Who matters first, then what they may decide, as chains read from left to
+   right: a link, the way on from it, the links that follow. A link public information has borne out is lit:
+   by its edge, its ground and its mark together, never by colour alone. */
+.people-head { gap: 8px 12px; }
+.people-remark { margin-top: 8px; padding: 6px 10px; border-left: 2px solid var(--accent-2); background: var(--wash); }
+.who-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.who {
+  display: grid; gap: 5px; align-content: start; min-width: 0; padding: 10px 12px; border-radius: 4px;
+  border: 1px solid var(--hairline); border-top: 2px solid var(--accent-2); background: var(--wash);
+}
+.who-name { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
+.fact-line { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; min-width: 0; font-size: 12px; }
+.fact-label { flex: none; color: var(--muted); font-size: 11px; letter-spacing: 0.04em; }
+.fact-line > .said { flex: 1 1 170px; min-width: 0; }
+.refs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.ref { font: 11px var(--mono); color: var(--ink-2); }
+.flaw { padding-left: 8px; border-left: 2px solid var(--warning); }
+.flaw .fact-label { color: var(--warning); }
+.chains { display: grid; gap: 14px; justify-items: start; padding-bottom: 4px; }
+.chain, .chain-branch { display: flex; align-items: flex-start; }
+.chain-next { display: grid; gap: 10px; }
+.chain-arrow {
+  display: grid; justify-items: center; align-content: start; flex: none; width: 60px; padding: 28px 4px 0; color: var(--muted);
+}
+.chain-arrow small { font-size: 10px; line-height: 1.25; letter-spacing: 0.04em; text-align: center; }
+.chain-arrow i { font-style: normal; font-size: 18px; line-height: 1.1; }
+.chain-arrow.open { color: var(--good-text); }
+.link {
+  display: grid; gap: 5px; align-content: start; flex: none; width: 264px; padding: 10px 12px; border-radius: 4px;
+  border: 1px solid var(--ring); border-left: 3px solid var(--axis); background: var(--raised);
+}
+.link-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+/* Where a link stands is a phrase, and in English a long one: it runs on inside the link, never out of it. */
+.link-top .state { white-space: normal; align-items: flex-start; text-align: right; }
+.link-top .state::before { flex: none; margin-top: 5px; }
+.link-no { font: 600 12px var(--mono); color: var(--ink-2); }
+.link-label { font-size: 13.5px; font-weight: 600; }
+.link-odds { display: flex; align-items: baseline; gap: 8px; }
+.link-odds strong { font: 600 22px/1.1 var(--mono); color: var(--ink); }
+.link-odds small { color: var(--muted); font-size: 11px; }
+.link-lag { color: var(--ink-2); font-size: 12px; }
+.link .verdict { padding-top: 5px; border-top: 1px solid var(--hairline); }
+.link.lit { border-color: var(--good); background: color-mix(in srgb, var(--good) 10%, var(--raised)); }
+.link.lit .link-odds strong { color: var(--good-text); }
+.link[data-state="missed"] { border-left-color: var(--critical); }
+.link[data-state="pending"] { border-left-color: var(--accent-2); }
+.link[data-state="unread"] { border-left-color: var(--warning); }
+.link[data-state="cannot_be_judged"], .link[data-state="not_reached"], .link[data-state="none"] { border-style: dashed; border-left-style: solid; }
+.people-shown { margin-top: 12px; }
+.entries { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.entries li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; font-size: 12px; }
+.entries li > .said { flex: 1 1 320px; min-width: 0; }
+.entry-kind { color: var(--ink-2); }
+/* An earlier meeting at which the name was spoken of: ruled off from the latest, and set in from it. */
+.people-past { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.people-past > summary { color: var(--ink); font-size: 13px; }
+.people-past[open] > summary { margin-bottom: 8px; }
+.people-past > :not(summary) { margin-left: 14px; }
+.people-meta { gap: 8px 12px; }
+.people-more { margin-top: 12px; }
+
 /* Figures: the hero number and the tiles beside it. */
 .kpis { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .tile {

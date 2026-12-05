@@ -12,6 +12,7 @@ import { buildTrail, fateText, funnel, outcome, outcomeText, planText } from "./
 import { roomFeed } from "./live.js";
 import { meetingRoom } from "./meeting.js";
 import { countUp } from "./motion.js";
+import { peopleSection } from "./people.js";
 import { plansSection } from "./plans.js";
 import { decisionTrail, funnelBar } from "./trail.js";
 import { t } from "./i18n.js";
@@ -245,6 +246,11 @@ export const bookPage = (ctx) => dataPage(ctx, () => readBook(ctx), (node, data)
   paintBook(node, data);
   node.append(plansSection(data.plans));
 });
+
+// ── 人物 ─────────────────────────────────────────────────────────────────────
+
+/** What the human and organisation analyst said of each name, and what became of each of its judgments. */
+export const peoplePage = (ctx) => dataPage(ctx, "/api/people", (node, data) => { node.append(peopleSection(data)); });
 
 // ── 评估 ─────────────────────────────────────────────────────────────────────
 
