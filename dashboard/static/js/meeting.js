@@ -8,7 +8,7 @@
 // is empty, and everything it shows is read off the record.
 
 import { el, svg, clear, fill, clock, num, span, when, word, runState, showTip, hideTip, DASH } from "./dom.js";
-import { drawFigure, portrait, seats } from "./figures.js";
+import { drawFigure, placesFor, portrait, seats } from "./figures.js";
 import { emblem } from "./emblems.js";
 import * as playback from "./playback.js";
 import { buildTrail, lastSaid, standings, stretches } from "./decisions.js";
@@ -24,16 +24,20 @@ import { debateBoard, teamBoard } from "./team.js";
 import { t } from "./i18n.js";
 
 // The room, and how much of it one figure needs: a hundred units sideways with its name under it, and, at the
-// back, a hundred and twenty-five up and down with the sign over its head. Seats are spaced by that (figures.js),
-// which is how seventeen stand where fourteen stood without anyone being drawn smaller.
-export const ROOM = { width: 1000, height: 680, cx: 500, cy: 352, rx: 400, ry: 232, person: { wide: 100, tall: 125 } };
-const TABLE = { rx: 292, ry: 150 };
+// back, a hundred and twenty-five up and down with the sign over its head. Seats are spaced by that (figures.js).
+// The room holds nineteen at full size. It was made larger when the eighteenth figure came: wide enough that no
+// more than two stand over each other at either end, as before. With three, the middle one's sign covers the
+// upper one's name.
+export const ROOM = { width: 1100, height: 704, cx: 550, cy: 364, rx: 450, ry: 244, person: { wide: 100, tall: 125 } };
+const TABLE = { rx: 342, ry: 162 };
 const RIM = { rx: TABLE.rx + 16, ry: TABLE.ry + 16 };          // where the stream between speakers runs
 // The market screen's place in the room, in the room's own units: a speaker with no figure speaks from its edge.
 // Its upper edge is kept below the names of the figures at the back who stand behind it (.holo in styles.css).
-export const SCREEN = { left: 260, right: 740, top: 0.2825 * 680, bottom: 0.6775 * 680 };
-const WALL = { x: 44, y: 30, width: 884, height: 262 };         // the back wall of the room, where the market is drawn
-const LEAD = { x: 500, y: 648 };                                // the reader's own place, at the front of the room
+export const SCREEN = {
+  left: 0.26 * ROOM.width, right: 0.74 * ROOM.width, top: 0.2825 * ROOM.height, bottom: 0.6775 * ROOM.height,
+};
+const WALL = { x: 44, y: 30, width: 984, height: 274 };         // the back wall of the room, where the market is drawn
+const LEAD = { x: ROOM.cx, y: 672 };                                // the reader's own place, at the front of the room
 const SPEEDS = [0.5, 1, 2, 4];
 const ARROW = { up: "▲", down: "▼", flat: "" };
 let rooms = 0;                                                  // so that each room's gradients have names of their own
@@ -64,10 +68,12 @@ const FIELDS = {
   previous_close: t("前一个收盘价"), change_pct: t("当日涨跌（%）"), usual_range_pct: t("日常波幅（%）"),
   beyond_usual: t("超出日常波幅"), effect: t("对原观点的影响"), cited: t("引用的新消息"), decisions: t("决定"),
   at: t("时间"), what: t("取的是什么"), error: t("错误"),
+  // What the human and organisation analyst says of a name, and what becomes of a judgment.
+  people: t("人物"), judgments: t("判断"), who: t("谁"), situation: t("处境"), wants: t("想要什么"), limits: t("受什么限制"), label: t("会发生什么"), follows: t("以哪条判断为前提"), probability: t("概率"), within_sessions: t("几个交易日之内"), last_on: t("最晚到哪一天"), basis: t("怎么推出来的"), sign: t("公开信号"), sign_keywords: t("要在标题里找的词"), sign_text: t("看到什么算发生了"), unsupported: t("记录里没有依据的"), shown: t("给它看的条目"), refused: t("被退回的"), entry_id: t("条目在台账里的编号"), new: t("第一次给它看"), dated: t("条目的日期"), cited_numbers: t("引用的条目序号"), key: t("序号"), happened: t("发生了吗"), judged_by: t("凭什么判定"), brier: t("Brier 分数"), scored_on: t("判定日"),
 };
 const HIDDEN = new Set(["remark", "agent_id"]);          // the remark is already in the middle of the room
 // The seats the desk adds to a meeting. Their signs count what they did; their panel shows their last line as well.
-const COUNTED = new Set(["news_desk", "quant_engineer", "scenario_analyst"]);
+const COUNTED = new Set(["news_desk", "quant_engineer", "scenario_analyst", "people_analyst"]);
 
 /** A recorded value, laid out for reading. Text is passed on untouched. */
 function shown(value) {
@@ -123,7 +129,7 @@ function along(from, sweep) {
 
 export function meetingRoom({ roster }) {
   const byId = new Map(roster.map((persona) => [persona.id, persona]));
-  const places = seats(roster.length, ROOM);
+  const places = seats(placesFor(roster), ROOM);       // a place may stand empty, kept for a seat still to come
   const seatOf = (id) => places[byId.get(id).seat];
   const state = { ...playback.newPlayback(), picked: null, only: false, timer: null, market: null };
   const room = `room${rooms += 1}`;

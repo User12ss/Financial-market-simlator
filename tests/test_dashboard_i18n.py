@@ -178,7 +178,7 @@ def test_the_names_the_server_sends_have_their_english_too():
     assert sorted(sent - set(table)) == []
     # Two seats never share an English name: a reader must be able to tell them apart.
     names = [table[seat.title] for seat in personas.ROSTER]
-    assert len(set(names)) == len(names) == 17
+    assert len(set(names)) == len(names) == 18
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed, so the page's own logic cannot be run here")
@@ -196,6 +196,7 @@ def test_the_sentences_the_server_composes_come_out_in_english(tmp_path):
         "留给收盘会 1 条，撤回买单 0 张，下单 0 张", "账本读不了：database is locked", "账本里没有这套模型配置的记录。",
         "2 只股票有新情况，数据缺口 1 处，计划条件成立 1 条", "2 只股票有新公告，数据缺口 1 处", "预测 10 只，倒推 3 只，推演 1 只",
         "看了 7 只股票，提出事件 2 个，另有 1 个被退回",
+        "看了 3 只股票，说到 4 个人或机构，给出判断 5 条，另有 1 条被退回",
         "还没有账本：每日流程还没有运行过。",
     ]
     script = tmp_path / "say.mjs"

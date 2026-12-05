@@ -6,7 +6,7 @@
 // It is counted off the record up to the line being played, and adds nothing.
 
 import { el, svg, clear, showTip, hideTip } from "./dom.js";
-import { seats } from "./figures.js";
+import { placesFor, seats } from "./figures.js";
 import { EVERYONE, exchanges } from "./links.js";
 import { english, t } from "./i18n.js";
 
@@ -38,7 +38,7 @@ function chord(from, to, side = 0) {
  * with the latest line of a pair picked from the list under the map.
  */
 export function talkNetwork({ roster, onPick, onSeek }) {
-  const places = seats(roster.length, BOX);
+  const places = seats(placesFor(roster), BOX);
   const seated = new Map(roster.map((persona) => [persona.id, { ...places[persona.seat], persona, title: persona.title }]));
   const frame = svg("svg", { class: "net", viewBox: `0 0 ${BOX.width} ${BOX.height}`, role: "img" });
   const list = el("ol", { class: "net-list" });

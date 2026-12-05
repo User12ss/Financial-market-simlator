@@ -12,6 +12,7 @@ from data.models import Fundamentals
 from data.providers import BAR_COLUMNS, DataError
 from data.snapshot import SnapshotBuilder
 from journal.store import Journal
+from models.people import JudgmentDraft, PeopleDraft, PersonDraft
 from models.planning import ContingencyDraft, PlanDraft, ProposedEventDraft, ScenarioDraft
 from models.signals import (
     Citation, DebateArgumentDraft, DebateRulingDraft, DomainAssessmentDraft, ProposalDraft, ProposalSetDraft,
@@ -185,6 +186,22 @@ def scenario(*events: ProposedEventDraft, remark="Nothing particular to add."):
     return ScenarioDraft(events=list(events), remark=remark)
 
 
+def person_said(who="The board", cited=(1,), situation="It has a seat to fill.", wants="A quiet handover.",
+                limits="The time a search takes.") -> PersonDraft:
+    return PersonDraft(who=who, situation=situation, wants=wants, limits=limits, cited=list(cited))
+
+
+def judgment_said(label="A successor is named", probability=0.3, within=10, cited=(1,), follows=0, sign="officer_change",
+                  keywords=(), basis="The filing says the post is open.", sign_text="An 8-K naming the successor.") -> JudgmentDraft:
+    return JudgmentDraft(label=label, follows=follows, probability=probability, within_sessions=within, basis=basis,
+                         cited=list(cited), sign=sign, sign_keywords=list(keywords), sign_text=sign_text)
+
+
+def people_said(people=(), judgments=(), remark="Nobody here is deciding anything."):
+    """The human and organisation analyst's answer for one name. With nothing in it, it is the usual one."""
+    return PeopleDraft(people=list(people), judgments=list(judgments), remark=remark)
+
+
 def condition(kind="close_below_average", action="exit", reason="The trend would be broken.", level=None, average=None,
               on_session=None, value=None, **fields):
     """One condition of a drafted plan. By default a close below the 200-day average.
@@ -241,6 +258,7 @@ class ScriptedLLM:
             ProposalSetDraft: proposals(),
             ScenarioDraft: scenario(),
             PlanDraft: usual_plan,
+            PeopleDraft: people_said(),
         }
         self.calls: list[tuple[str, str, str]] = []     # schema name, system prompt, user message
         self.usage = UsageLog()

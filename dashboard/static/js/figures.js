@@ -25,7 +25,13 @@ export const NAME = 34;
  * full size, the figures are all drawn smaller by the same share. Their names
  * are not, and would then run into each other: a room that full needs to be a
  * bigger room.
+ *
+ * `placesFor(roster)` is how many places a roster asks for: one more than its
+ * furthest seat. A place may stand empty, kept for a seat still to come, so
+ * this can be more than the number of figures.
  */
+export const placesFor = (roster) => roster.reduce((most, persona) => Math.max(most, persona.seat + 1), 0);
+
 export function seats(count, { cx, cy, rx, ry, person = null }) {
   const steps = 3600;
   const along = [0];

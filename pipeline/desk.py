@@ -57,7 +57,9 @@ from typing import Callable
 
 import config
 from agents.ticker.analyst import TickerAnalyst
+from agents.ticker.people import PeopleAnalyst
 from agents.ticker.planner import PlanManager
+from agents.ticker.portfolio_manager import PortfolioManager
 from agents.ticker.scenario import ScenarioAnalyst
 from data.edgar import FilingsProvider
 from data.ledger import Ledger, LedgerFiling, LedgerItem, LiveQuote
@@ -69,16 +71,19 @@ from data.render import render_ticker
 from data.snapshot import HEADLINES_PER_TICKER, SnapshotBuilder
 from journal.store import COMPLETED, Journal
 from models.forecast import Backward
+from models.people import PeopleDraft, PeopleNote, PeopleSet
 from models.planning import Plan, PlanDraft, ScenarioDraft, Trigger
 from models.signals import CheckinRecord, Event, UsageSummary
 from models.trading import Order, RiskDecision
 from forecast.params import ParamStore
 from pipeline import filings as filing_rules
+from pipeline import people as people_rules
 from pipeline import plans, quant, scenario
 from pipeline import universe as universe_rules
 from pipeline.checkin import NEW_YORK, NEWS_DESK, Checkin, CheckinResult, clock
 from pipeline.daily import (
     PIPELINE, RISK_OFFICER, TRADER, Arm, BudgetExceeded, DailyPipeline, RunResult, _alive_elsewhere, _print_event,
+    usage_of,
 )
 from pipeline.report import render_holding, render_view
 from portfolio.sizing import order_id
@@ -88,6 +93,7 @@ from utils.llm_client import LLMClient, LLMError
 # Market-wide series the watch prices beside the book: the index and the fear gauge.
 WATCH_MARKET = ["^GSPC", "^VIX"]
 SCENARIO_STAGE = "scenario"
+PEOPLE_STAGE = "people"
 PLAN_STAGE = "plans"
 # The watch starts this long before the first check-in, so that check-in has something to read.
 WATCH_LEAD = timedelta(minutes=30)
@@ -242,6 +248,9 @@ class _DeskClose(DailyPipeline):
         self._turns: dict[str, quant.Turn] = {}      # by run: the quant engineer's turn, for the seat that speaks after the risk gate
         self._plan: _PlanTurn | None = None          # the one meeting this pipeline holds: what it works out about plans
         self._gate: dict[str, RiskDecision] = {}     # what the risk gate did with each order, by its id
+        self._heard: list[PeopleNote] = []           # what the human and organisation analyst said at this meeting
+        self._people: tuple[str, PeopleSet] | None = None    # by run: the same, kept when the run finishes
+        self._people_llm: LLMClient | None = None    # the seat's own model, where one is set
         self.as_of: datetime | None = None
         self._since: datetime | None = None
         self._checkins: list[CheckinRecord] = []
@@ -260,9 +269,12 @@ class _DeskClose(DailyPipeline):
                 self.ledger.note_read(ticker, data.snapshot.created_at, found=len(item.news), added=added)
         # Filings with the SEC, of every name this meeting looks at: the watch reads the book only, and a
         # candidate's filings would otherwise never be read. They are known from this moment, before the cut-off.
-        filing_rules.read(self.ledger, self.filings, sorted(data.snapshot.tickers), self._now())
-        self.as_of = self._now()
+        # And of every name a judgment about its people is still waiting on: only a reading can settle it, and a
+        # name the meeting no longer looks at would otherwise never be read again.
         arm = self.arms[0].name
+        waiting = people_rules.waiting_names(self.journal, arm) if config.PEOPLE_ENABLED else []
+        filing_rules.read(self.ledger, self.filings, sorted(set(data.snapshot.tickers) | set(waiting)), self._now())
+        self.as_of = self._now()
         rows = self.journal.meetings(arm)
         earlier = [row for row in rows if row["status"] in COMPLETED and row["as_of"]]
         self._since = datetime.fromisoformat(earlier[0]["as_of"]) if earlier else None
@@ -319,6 +331,13 @@ class _DeskClose(DailyPipeline):
     def _after_views(self, run, account, positions, views) -> None:
         """The quant engineer's turn, and then the plans: which have ended, and which conditions hold today."""
         tables = self._forecast(run, account, positions, views) if config.FORECAST_ENABLED else {}
+        self._heard, self._people = [], None
+        if config.PEOPLE_ENABLED:
+            try:
+                self._people_turn(run, positions, views)
+            except Exception as e:  # like the forecast: a seat that breaks must not cost the meeting its decisions
+                self._say(run, PEOPLE_STAGE, PIPELINE, "all", "people_problem",
+                          remark=f"The human and organisation analyst's turn broke off: {type(e).__name__}: {e}")
         if not config.PLAN_ENABLED:
             return
         try:
@@ -329,6 +348,87 @@ class _DeskClose(DailyPipeline):
                        f"{type(e).__name__}: {e}")
             run.problem(message)
             self._say(run, PLAN_STAGE, PIPELINE, "all", "plan_problem", remark=message)
+
+    def _people_turn(self, run, positions, views) -> None:
+        """The human and organisation analyst, before anything is decided: the portfolio manager hears it.
+
+        It is shown the ledger's entries about people and the organisation, and nothing this meeting knows
+        of prices: `people_rules.gather` is handed the ledger and a name, and no snapshot. It is asked only
+        about names with something telling it has not been shown at an earlier meeting. A failure of the
+        seat is said in a line of this stage and goes no further: the run is not marked as degraded by it.
+        """
+        arm, session = run.arm.name, run.data.snapshot.session_date
+        # What is settled here is written down at once, not when the meeting finishes: it is about earlier meetings'
+        # judgments and is true whatever becomes of this one. Broken off half-way, the rows already settled stay
+        # settled and the rest are looked at again, with the same result.
+        for row in people_rules.reconcile(self.journal, arm, self.ledger, self.as_of):
+            self._say(run, PEOPLE_STAGE, RISK_OFFICER, PeopleAnalyst.id, "judgment_settled", ticker=row.ticker,
+                      remark=people_rules.in_words(row), payload=row.model_dump(mode="json"))
+        seen: dict[str, set[str]] = {}
+        for earlier in self.journal.people_sets(arm):
+            if earlier.session_date == session:
+                continue                             # this session's meeting held again: what it left is set aside
+            for note in earlier.notes:
+                seen.setdefault(note.ticker, set()).update(entry.entry_id for entry in note.shown)
+        companies = {}
+        for ticker in sorted(set(views) | set(positions)):
+            item = run.data.snapshot.tickers.get(ticker)
+            companies[ticker] = item.fundamentals.name if item is not None and item.fundamentals is not None else ""
+        gathered = {ticker: people_rules.gather(self.ledger, ticker, self.as_of, seen.get(ticker, set()), company)
+                    for ticker, company in companies.items()}
+        asked = people_rules.asked_about(gathered, set(positions))
+        if not asked:
+            return
+        llm = self._people_client(run)
+        seat = PeopleAnalyst(llm)
+        notes: list[PeopleNote] = []
+        for ticker in asked:
+            spent = usage_of(run).cost_usd or 0.0
+            if spent >= config.PEOPLE_BUDGET_SHARE * config.PIPELINE_MAX_COST_USD:
+                self._say(run, PEOPLE_STAGE, PIPELINE, "all", "people_problem",
+                          remark=(f"The human and organisation analyst is not asked about {ticker} or any name after "
+                                  f"it: the meeting has spent ${spent:.2f}, and what is left of its limit is kept "
+                                  "for the seats that decide."))
+                break
+            company, shown = companies[ticker], gathered[ticker]
+            entries = people_rules.render_entries(shown)
+            try:
+                draft = self._cached(run, f"people:{ticker}", f"{company}\n{entries}", PeopleDraft,
+                                     lambda: seat.read(ticker, company, entries))
+            except LLMError as e:
+                self._say(run, PEOPLE_STAGE, PIPELINE, "all", "people_problem", ticker=ticker,
+                          remark=f"{ticker}: the human and organisation analyst's call failed. {e}")
+                continue
+            note = people_rules.check_note(ticker, session, draft, shown, company)
+            self._say(run, PEOPLE_STAGE, (seat.id, seat.name), PortfolioManager.id, "people_note", ticker=ticker,
+                      remark=draft.remark, is_llm=True, payload=note.model_dump(mode="json"))
+            for reason in note.refused:
+                self._say(run, PEOPLE_STAGE, RISK_OFFICER, seat.id, "people_refused", ticker=ticker,
+                          remark=f"Refused. {reason}")
+            flaws = people_rules.unsupported(note)
+            if flaws:
+                self._say(run, PEOPLE_STAGE, RISK_OFFICER, "all", "people_unsupported", ticker=ticker,
+                          remark=f"{ticker}: no basis in the entries cited. " + " ".join(flaws),
+                          payload={"unsupported": flaws})
+            notes.append(note)
+        self._heard = notes
+        if notes:
+            self._people = (run.run_id, PeopleSet(
+                arm=arm, session_date=session, run_id=run.run_id, created_at=self._now(), asked_at=self.as_of,
+                model="/".join(str(getattr(llm, name, "")) for name in ("provider_name", "model")), notes=notes,
+            ))
+
+    def _people_client(self, run) -> LLMClient:
+        """The model the seat answers with: the arm's own, or the one set for the seat. What a model of its
+        own uses is counted into the run, and against the run's spending limit, like the rest."""
+        if not config.PEOPLE_MODEL:
+            return run.arm.llm
+        if self._people_llm is None:
+            provider, _, model = config.PEOPLE_MODEL.partition(":")
+            self._people_llm = LLMClient(provider=provider.strip().lower(), model=model.strip() or None)
+        if all(llm is not self._people_llm for llm, _ in run.others):
+            run.others.append((self._people_llm, len(self._people_llm.usage.calls)))
+        return self._people_llm
 
     def _forecast(self, run, account, positions, views) -> dict[str, Backward]:
         """What the quant engineer says is recorded. Returns each trade's paths read backwards, by name."""
@@ -783,6 +883,13 @@ class _DeskClose(DailyPipeline):
         held = self._forecasts.pop(run.run_id, None)
         if held is not None:
             quant.keep(self.journal, *held)
+        said, self._people = self._people, None
+        if said is not None and said[0] == run.run_id:
+            self.journal.save_people_set(said[1])
+            self.journal.save_judgment_scores(people_rules.pending(said[1]))
+        else:
+            # Only what the meeting on record heard is kept: an earlier meeting of this session may have heard more.
+            self.journal.drop_people_set(run.arm.name, run.data.snapshot.session_date)
         state, self._plan = self._plan, None
         if state is not None and state.run_id == run.run_id:
             self._plans_keep(run, state)
@@ -806,6 +913,9 @@ class _DeskClose(DailyPipeline):
                          + (f" {spared[(trigger.ticker, trigger.identity)]}"
                             if (trigger.ticker, trigger.identity) in spared else "")
                          for trigger in held))
+        heard = people_rules.manager_block(self._heard)
+        if heard:
+            text += "\n\n" + heard
         return text
 
 

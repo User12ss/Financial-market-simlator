@@ -201,6 +201,8 @@ def test_the_documents_one_reading_may_open_are_shared_out_over_its_names(tmp_pa
         source.add("UPB", f"B-{number}", RESULTS, ny(10 + number, 17, 0))
     reading = filings_rules.read(ledger, source, ["UPA", "UPB"], ny(17, 8, 0))
     assert (reading.added, reading.waiting, reading.failed) == (3, 2, [])
+    # That a name was left with filings unopened is on record: it has not been read whole.
+    assert ledger.filings_between("UPA", ny(10, 0, 0), ny(17, 8, 0), 30)[1] is False
     # Evenly, the newest of each first: one name with months on file does not use up what the next was to open.
     # The first of two gets half of three, rounded down, and the second what is left.
     assert ids(ledger.filings("UPA", ny(17, 8, 0), DAYS)) == ["A-1"]
@@ -208,6 +210,7 @@ def test_the_documents_one_reading_may_open_are_shared_out_over_its_names(tmp_pa
     # Waiting is not failing: nothing is reported missing, and the next reading goes on.
     assert ledger.failures(ny(17, 8, 0), ["UPA", "UPB"]) == []
     assert filings_rules.read(ledger, source, ["UPA", "UPB"], ny(17, 8, 15)).added == 2
+    assert ledger.filings_between("UPA", ny(10, 0, 0), ny(17, 8, 15), 30)[1] is True
     # A name with nothing to open leaves its share to those after it.
     source.add("UPB", "B-3", RESULTS, ny(16, 17, 0))
     source.add("UPB", "B-4", RESULTS, ny(16, 17, 30))

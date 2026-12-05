@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS fetches (
     ok     INTEGER NOT NULL,
     found  INTEGER NOT NULL,
     added  INTEGER NOT NULL,
-    error  TEXT NOT NULL
+    error  TEXT NOT NULL,
+    waiting INTEGER NOT NULL DEFAULT 0    -- filings a reading found and left for a later one to open
 );
 
 CREATE TABLE IF NOT EXISTS watches (
@@ -170,6 +171,13 @@ class Ledger:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._db = sqlite3.connect(self.path, timeout=timeout)
             self._db.executescript(_SCHEMA)
+            # A ledger made before readings said how much they left unread gets the column, every row at none.
+            if "waiting" not in {row[1] for row in self._db.execute("PRAGMA table_info(fetches)")}:
+                try:
+                    self._db.execute("ALTER TABLE fetches ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError as e:           # another process added it in the same instant
+                    if "duplicate column" not in str(e):
+                        raise
             self._db.commit()
             # Someone reading the ledger (the dashboard) never blocks the watch from saving.
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -289,6 +297,42 @@ class Ledger:
             ))
         return found
 
+    def filings_between(
+        self, ticker: str, after: datetime, until: datetime, reach_days: int,
+    ) -> tuple[list[LedgerFiling], bool]:
+        """The filings about a ticker that the SEC accepted after `after` and by `until`, the earliest first,
+        and whether the ledger has read the name's filings whole since `until`.
+
+        "Whole" is what allows saying that a filing of some kind was NOT made in that time. It takes a
+        reading at or after `until` that worked and left nothing for a later reading to open (a reading
+        opens a limited number of documents). And it has to come within `reach_days` of `after`: a
+        reading looks only so far back, and one made later than that could no longer see the start.
+        A ledger made before filings were read holds none and has read none.
+        """
+        try:
+            rows = self._db.execute(
+                "SELECT * FROM filings WHERE ticker = ? AND accepted_at > ? AND accepted_at <= ? "
+                "ORDER BY accepted_at, accession", (ticker, stamp(after), stamp(until)),
+            ).fetchall()
+            whole = self._db.execute(
+                "SELECT 1 FROM fetches WHERE what = 'filings' AND ticker = ? AND ok = 1 AND waiting = 0 "
+                "AND at >= ? AND at <= ? LIMIT 1",
+                (ticker, stamp(until), stamp(after + timedelta(days=reach_days))),
+            ).fetchone()
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e) or "no such column" in str(e):
+                return [], False
+            raise
+        found = [
+            LedgerFiling(
+                accession=row["accession"], ticker=row["ticker"], form=row["form"], kind=row["kind"],
+                accepted_at=_moment(row["accepted_at"]), first_seen=_moment(row["first_seen"]), title=row["title"],
+                excerpt=row["excerpt"], detail=json.loads(row["detail_json"]), link=row["link"],
+            )
+            for row in rows
+        ]
+        return found, whole is not None
+
     def filing_accessions(self, ticker: str) -> set[str]:
         """The filings held for a ticker, by the SEC's number: a reading does not open these again."""
         try:
@@ -381,12 +425,12 @@ class Ledger:
 
     def log_fetch(
         self, at: datetime, what: str, ticker: str = "", ok: bool = True, found: int = 0, added: int = 0,
-        error: str = "",
+        error: str = "", waiting: int = 0,
     ) -> None:
         with self._db:
             self._db.execute(
-                "INSERT INTO fetches (at, what, ticker, ok, found, added, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (stamp(at), what, ticker, int(ok), found, added, error),
+                "INSERT INTO fetches (at, what, ticker, ok, found, added, error, waiting) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (stamp(at), what, ticker, int(ok), found, added, error, waiting),
             )
 
     def note_read(self, ticker: str, at: datetime, found: int, added: int) -> None:

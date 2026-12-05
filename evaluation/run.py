@@ -37,6 +37,7 @@ from forecast.scoring import reconcile
 from journal.store import Journal, JournalError
 from models.evaluation import ArmEvaluation, Evaluation, RandomBenchmark, Scorecard, TradeSummary
 from models.signals import SignalTable, UsageSummary
+from pipeline import people as people_rules
 from utils.llm_client import LLMClient, LLMError
 
 # Prices are fetched from this many days before the first decision: as much
@@ -158,6 +159,12 @@ def evaluate(
                 "endings": {status: sum(1 for score in endings if score.status == status)
                             for status in ("scored", "pending", "unpriced")},
             }
+        # What the human and organisation analyst judged, set against what was filed and reported afterwards.
+        # Brought up to this moment here too: a judgment may have come due since the last meeting.
+        judged = None
+        if journal.people_sets(arm):
+            people_rules.reconcile(journal, arm, ledger, now)
+            judged = people_rules.tally(journal.judgment_scores(arm))
         written = []
         if arm in reviewers:
             written, problems = write_lessons(
@@ -171,7 +178,7 @@ def evaluate(
             first_session=tables[0].session_date if tables else None,
             last_session=tables[-1].session_date if tables else None,
             sessions_run=len(tables), curves=curves, scorecard=card, trades=summary, random=random,
-            forecasts=forecasts, worked_back=worked_back,
+            forecasts=forecasts, worked_back=worked_back, people=judged,
             usage=usage_of(journal, arm), lessons_written=len(written), lessons_total=len(journal.lessons(arm)),
             notes=notes,
         ))
@@ -313,6 +320,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  trades worked back: {counts['scored']} ending(s) reconciled, {counts['pending']} not yet due, "
                   f"{counts['unpriced']} without a price; {proposed['scored']} of {proposed['proposed']} proposed "
                   f"event(s) judged, {proposed['unread']} with no reading of the headlines to judge by")
+        if arm.people is not None:
+            judged = arm.people
+            print(f"  judgments about people: {judged['scored']} of {judged['judgments']} settled by a public sign, "
+                  f"{judged['waiting']} waiting, {judged['cannot_be_judged']} that cannot be judged")
         if arm.lessons_written:
             print(f"  {arm.lessons_written} lesson(s) written")
     print(f"\n  {markdown}\n  {data}")

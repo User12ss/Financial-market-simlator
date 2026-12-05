@@ -29,6 +29,9 @@ const MARKS = {
   bell: ["M3 18.5 C8 18.5 8.6 5.5 12 5.5 C15.4 5.5 16 18.5 21 18.5", "M12 5.5 V18.5", "M3 20.5 H21"],
   // The scenario analyst: one path that could go three ways.
   fork: ["M3.5 12 H20.5", "M9 12 C12.5 12 12.5 6 16 6 H20.5", "M9 12 C12.5 12 12.5 18 16 18 H20.5"],
+  // The human and organisation analyst: two people, one a little behind the other.
+  people: ["M9 11.5 A3.2 3.2 0 1 0 9 5.1 A3.2 3.2 0 1 0 9 11.5", "M3.5 19.5 C3.5 16 6 14 9 14 C12 14 14.5 16 14.5 19.5",
+    "M15.2 11 A2.7 2.7 0 1 0 15.2 5.6", "M16.2 14 C18.8 14.3 20.5 16.2 20.5 19"],
 };
 
 const lines = (id) => (MARKS[id] || []).map((d) => svg("path", { d }));

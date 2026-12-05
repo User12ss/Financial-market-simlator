@@ -22,6 +22,7 @@ from typing import Iterator
 import config
 from models.evaluation import Lesson, ViewScore
 from models.forecast import ForecastScore, ForecastSet
+from models.people import JudgmentScore, PeopleSet
 from models.planning import BackwardSet, EventScore, OutcomeScore, Plan, Trigger
 from models.signals import Event, MacroRegime, SignalTable, UsageSummary
 
@@ -309,6 +310,29 @@ CREATE TABLE plan_triggers (
     status       TEXT NOT NULL,           -- fired, done, not_done, heard
     trigger_json TEXT NOT NULL,
     PRIMARY KEY (arm, ticker, opened, identity)
+)""",
+    # What the human and organisation analyst said at a close meeting: one row per session, every
+    # name it spoke of in one piece, with the entries it was shown. A session's meeting held again
+    # replaces its row.
+    "people_sets": """
+CREATE TABLE people_sets (
+    arm          TEXT NOT NULL,
+    session_date TEXT NOT NULL,
+    run_id       TEXT NOT NULL,           -- the close meeting that made it
+    set_json     TEXT NOT NULL,
+    PRIMARY KEY (arm, session_date)
+)""",
+    # One of its judgments once its days have passed: one row per judgment.
+    "judgment_scores": """
+CREATE TABLE judgment_scores (
+    arm          TEXT NOT NULL,
+    session_date TEXT NOT NULL,
+    ticker       TEXT NOT NULL,
+    key          TEXT NOT NULL,           -- its number among the name's judgments at that meeting
+    last_on      TEXT NOT NULL,
+    status       TEXT NOT NULL,           -- scored, pending, unread, cannot_be_judged, not_reached
+    score_json   TEXT NOT NULL,
+    PRIMARY KEY (arm, session_date, ticker, key)
 )""",
 }
 
@@ -748,6 +772,47 @@ class Journal:
             "SELECT score_json FROM event_scores WHERE arm = ? ORDER BY session_date, ticker, key", (arm,)
         )
         return [EventScore.model_validate_json(row["score_json"]) for row in rows]
+
+    # ── The human and organisation analyst ────────────────────────────────
+
+    def save_people_set(self, found: PeopleSet) -> None:
+        """Keep what the seat said at a session's meeting, in place of what an earlier meeting of that session
+        left. The scores of the earlier one go with it: they were of other judgments."""
+        key = (found.arm, found.session_date.isoformat())
+        with self.transaction():
+            self._db.execute("DELETE FROM judgment_scores WHERE arm = ? AND session_date = ?", key)
+            self._db.execute("INSERT OR REPLACE INTO people_sets VALUES (?, ?, ?, ?)",
+                             (*key, found.run_id, found.model_dump_json()))
+
+    def drop_people_set(self, arm: str, session: date) -> None:
+        """Remove what the seat said at a session and its scores: a meeting held again for the session heard nothing from it."""
+        key = (arm, session.isoformat())
+        with self.transaction():
+            for table in ("judgment_scores", "people_sets"):
+                self._db.execute(f"DELETE FROM {table} WHERE arm = ? AND session_date = ?", key)
+
+    def people_sets(self, arm: str) -> list[PeopleSet]:
+        """Every session's set for an arm, the oldest first."""
+        rows = self._db.execute("SELECT set_json FROM people_sets WHERE arm = ? ORDER BY session_date", (arm,))
+        return [PeopleSet.model_validate_json(row["set_json"]) for row in rows]
+
+    def save_judgment_scores(self, scores: list[JudgmentScore]) -> None:
+        with self.transaction():
+            for score in scores:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO judgment_scores VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (score.arm, score.session_date.isoformat(), score.ticker, score.key,
+                     score.last_on.isoformat(), score.status, score.model_dump_json()),
+                )
+
+    def judgment_scores(self, arm: str, session: date | None = None) -> list[JudgmentScore]:
+        """An arm's judgments and where each stands, of one session's meeting or of all, in the order they were made."""
+        sql, params = "SELECT score_json FROM judgment_scores WHERE arm = ?", [arm]
+        if session is not None:
+            sql += " AND session_date = ?"
+            params.append(session.isoformat())
+        rows = self._db.execute(sql + " ORDER BY session_date, ticker, CAST(key AS INTEGER)", params)
+        return [JudgmentScore.model_validate_json(row["score_json"]) for row in rows]
 
     # ── The desk's plans ─────────────────────────────────────────────────
 

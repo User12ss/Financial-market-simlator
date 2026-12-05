@@ -114,32 +114,32 @@ test("fourteen people stand evenly round the room, the first at the top, opposit
 });
 
 // The meeting room says how much room one figure needs, and seats are then spaced by need, not evenly.
-const ROOM = { cx: 500, cy: 352, rx: 400, ry: 232, person: { wide: 100, tall: 125 } };
+const ROOM = { cx: 550, cy: 364, rx: 450, ry: 244, person: { wide: 100, tall: 125 } };
 
-test("seventeen figures fit in the room at full size: closer along the top and bottom, further apart at the two ends", () => {
-  const places = seats(17, ROOM);
+test("nineteen places fit in the room at full size: closer along the top and bottom, further apart at the two ends", () => {
+  const places = seats(19, ROOM);
   const near = (a, b, within = 1) => Math.abs(a - b) <= within;
-  assert.equal(places.length, 17);
-  assert.ok(near(places[0].x, 500) && near(places[0].y, 352 - 232));              // seat 0: still the top
+  assert.equal(places.length, 19);
+  assert.ok(near(places[0].x, 550) && near(places[0].y, 364 - 244));              // place 0: still the top
 
-  // Seat n and seat 17 - n stand at the same height on the two sides of the room.
-  for (let seat = 1; seat <= 8; seat += 1) {
-    const [right, left] = [places[seat], places[17 - seat]];
-    assert.ok(right.x > 500 && near(right.x + left.x, 1000, 2) && near(right.y, left.y, 2), `seat ${seat}`);
+  // Place n and place 19 - n stand at the same height on the two sides of the room.
+  for (let seat = 1; seat <= 9; seat += 1) {
+    const [right, left] = [places[seat], places[19 - seat]];
+    assert.ok(right.x > 550 && near(right.x + left.x, 1100, 2) && near(right.y, left.y, 2), `seat ${seat}`);
     assert.ok(near(right.scale, left.scale, 0.01) && right.side === -left.side, `seat ${seat}`);
   }
   // Nobody stands at the very front, where the reader's own desk is: the two nearest stand either side of it.
-  assert.ok(places[8].y > 570 && places[9].y > 570 && places[8].x - places[9].x > 100);
+  assert.ok(places[9].y > 590 && places[10].y > 590 && places[9].x - places[10].x > 100);
 
-  // Nobody is drawn smaller for it: the room holds seventeen at the size it held fourteen.
-  const fourteen = seats(14, { cx: 500, cy: 352, rx: 400, ry: 232 });
-  assert.ok(near(places[0].scale, fourteen[0].scale, 0.001) && near(places[8].scale, 1.24, 0.01));
+  // Nobody is drawn smaller for it: the room holds nineteen at the size a smaller one held fourteen.
+  const fourteen = seats(14, { cx: 550, cy: 364, rx: 450, ry: 244 });
+  assert.ok(near(places[0].scale, fourteen[0].scale, 0.001) && near(places[9].scale, 1.24, 0.01));
 
   // A figure is a hundred units tall at scale 1, with a sign over its head. Where one stands over another, the
   // lower one's head is clear of the upper one's feet; side by side, there is room for a name under each.
   let over = 0;
   places.forEach((place, seat) => {
-    const next = places[(seat + 1) % 17];
+    const next = places[(seat + 1) % 19];
     const [upper, lower] = place.y <= next.y ? [place, next] : [next, place];
     const apart = Math.abs(next.x - place.x);
     if (apart < 45) {                                                              // one over the other
@@ -152,30 +152,34 @@ test("seventeen figures fit in the room at full size: closer along the top and b
   assert.equal(over, 2);                                                           // one pair at each end of the room
 
   // A name goes under its figure unless the next one towards the front stands there: only the two at each
-  // end of the room carry theirs beside them, on the outer side.
-  assert.deepEqual(places.map((place) => place.side), [0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0]);
+  // end of the room carry theirs beside them, on the outer side. The room is as wide as it is for that: in a
+  // narrower one three stand over each other at each end, and the middle one's sign covers the upper one's name.
+  assert.deepEqual(places.map((place) => place.side), [0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0, 0]);
+  const narrower = seats(19, { ...ROOM, cx: 530, rx: 430 });
+  assert.deepEqual(narrower.map((place) => place.side), [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, 0, 0]);
 });
 
-test("spaced evenly, seventeen would stand on each other at the two ends of the room", () => {
+test("spaced evenly, nineteen would stand on each other at the two ends of the room", () => {
   // What the room's own spacing is for. Evenly round the same edge, the pair at each end overlap.
-  const places = seats(17, { cx: 500, cy: 352, rx: 400, ry: 232 });
+  const places = seats(19, { cx: 550, cy: 364, rx: 450, ry: 244 });
   const [upper, lower] = [places[4], places[5]];
   assert.ok(Math.abs(upper.x - lower.x) < 45 && lower.y - upper.y - 100 * lower.scale < 0);
 });
 
 test("more figures than the room holds at full size are all drawn smaller by the same share", () => {
-  const [fits, crowded] = [seats(17, ROOM), seats(24, ROOM)];
+  const [fits, crowded] = [seats(19, ROOM), seats(24, ROOM)];
   const share = crowded[0].scale / fits[0].scale;
-  assert.ok(share > 0.7 && share < 0.85, `drawn at ${share.toFixed(3)}`);
+  assert.ok(share > 0.7 && share < 0.9, `drawn at ${share.toFixed(3)}`);
   assert.ok(Math.abs(crowded[12].scale - 1.24 * share) < 0.01);                    // seat 12 of 24: the very front
-  assert.ok(seats(18, ROOM)[0].scale === fits[0].scale);                           // eighteen still fit
+  assert.ok(seats(18, ROOM)[0].scale === fits[0].scale);                           // eighteen stand at the same size
+  assert.ok(seats(21, ROOM)[0].scale < fits[0].scale);                             // twenty-one no longer fit
 });
 
 test("a room of one or two is laid out like any other, and no number of people breaks the two sides' symmetry", () => {
-  assert.deepEqual(seats(1, ROOM).map((place) => [Math.round(place.x), Math.round(place.y), place.side]), [[500, 120, 0]]);
+  assert.deepEqual(seats(1, ROOM).map((place) => [Math.round(place.x), Math.round(place.y), place.side]), [[550, 120, 0]]);
   const two = seats(2, ROOM);
-  assert.ok(Math.abs(two[1].x - 500) < 1 && Math.abs(two[1].y - 584) < 1 && two.every((place) => place.side === 0));
-  for (const count of [7, 17, 24, 30]) {
+  assert.ok(Math.abs(two[1].x - 550) < 1 && Math.abs(two[1].y - 608) < 1 && two.every((place) => place.side === 0));
+  for (const count of [7, 17, 19, 24, 30]) {
     const places = seats(count, ROOM);
     // The one at the top, in the middle, has no outer side to carry a name on: it stays under, however crowded.
     assert.equal(places[0].side, 0, `${count} seats`);

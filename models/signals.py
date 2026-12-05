@@ -366,8 +366,8 @@ class Event(BaseModel):
     seq: int
     ts: datetime
     stage: Literal[
-        "briefing", "settle", "macro", "views", "forecast", "scenario", "debate", "proposals", "checks", "risk",
-        "plans", "orders",
+        "briefing", "settle", "macro", "views", "forecast", "people", "scenario", "debate", "proposals", "checks",
+        "risk", "plans", "orders",
     ]
     speaker: str
     speaker_name: str

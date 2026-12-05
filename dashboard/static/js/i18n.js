@@ -71,6 +71,8 @@ const SENTENCES = [
   [/^预测 (\d+) 只，倒推 (\d+) 只，推演 (\d+) 只$/, (m) => `${m[1]} forecast, ${m[2]} worked back, ${m[3]} rehearsed with events`],
   [/^看了 (\d+) 只股票，提出事件 (\d+) 个，另有 (\d+) 个被退回$/,
     (m) => `Asked about ${m[1]} name(s): ${m[2]} event(s) proposed, ${m[3]} more turned back`],
+  [/^看了 (\d+) 只股票，说到 (\d+) 个人或机构，给出判断 (\d+) 条，另有 (\d+) 条被退回$/,
+    (m) => `Asked about ${m[1]} name(s): ${m[2]} people or bodies, ${m[3]} judgment(s), ${m[4]} more turned back`],
   [/^账本读不了：([\s\S]*)$/, (m) => `The journal cannot be read: ${m[1]}`],
 ];
 

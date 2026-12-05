@@ -6,6 +6,7 @@ import config
 from evaluation.trades import how_it_ended
 from models.evaluation import ArmEvaluation, Curve, Evaluation, Slice, Tally, Trade
 from models.forecast import COVERAGES, ForecastCard, Reliability
+from pipeline.people import UNREAD_DAYS
 
 
 def _pct(value: float | None, signed: bool = True) -> str:
@@ -100,6 +101,31 @@ def _forecasts(card: ForecastCard) -> list[str]:
         "Pinball loss and the Brier score are both better when lower. Forecasts made on the same day share that "
         "day's market, so the count of days says more about how much evidence this is than the count of forecasts.",
         "",
+    ]
+
+
+def _people(record: dict) -> list[str]:
+    out = [
+        "### Judgments about people", "",
+        "The human and organisation analyst reads what the ledger holds about people and organisations, and is "
+        "shown no price. Each of its judgments says that something will be decided or will follow within a number of "
+        "sessions, with a probability. Where it names a public sign (a filing with the SEC of a set kind, or a word "
+        "in a later headline), code looks for that sign once the days have passed, in what the ledger first held "
+        "after the meeting. \"It did not happen\" is concluded only when the ledger read the name whole through those "
+        f"days; a judgment still waiting for such a reading {UNREAD_DAYS} days after its last day is given up, "
+        "whatever was seen. Brier score: 0 for a certain and correct call, 1 for a certain and wrong one; always "
+        "saying 50% scores 0.250.", "",
+        f"{record['judgments']} judgment(s). {record['scored']} settled by a sign; {record['waiting']} waiting "
+        f"({record['unread']} of them past their days, for a reading of the name); {record['cannot_be_judged']} that "
+        "cannot be judged and are never scored (they name no sign code can look for, follow one that does, or were "
+        f"given up); {record['not_reached']} that were to follow something that did not happen, and so were never "
+        "put to the test.", "",
+    ]
+    if record["scored"]:
+        out += [f"Of the {record['scored']} settled, {record['happened']} happened. Brier score {record['brier']:.3f}.", ""]
+    return out + [
+        "A handful of judgments says nothing about whether the seat is any good: it takes dozens, made on many "
+        "different days, before a score here means anything.", "",
     ]
 
 
@@ -271,6 +297,8 @@ def _arm(arm: ArmEvaluation, benchmark: str) -> list[str]:
         out += _forecasts(arm.forecasts)
     if arm.worked_back is not None:
         out += _worked_back(arm.worked_back)
+    if arm.people is not None:
+        out += _people(arm.people)
 
     usage = arm.usage
     cost = "no per-token cost (local model)" if usage.cost_usd is None else f"about ${usage.cost_usd:,.2f}"

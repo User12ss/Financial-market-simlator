@@ -475,4 +475,17 @@ test("the seats the desk adds wear a sign too, counted from what they put on rec
   assert.deepEqual(standings(close, 6).signs.quant_engineer, { text: "预测 2 · 倒推 1 · 推演 1", lean: "flat" });
   // Nobody else's sign is touched by them.
   assert.deepEqual(Object.keys(standings(close, 6).signs).sort(), ["quant_engineer", "scenario_analyst"]);
+
+  // The human and organisation analyst: who matters at the name in hand and what they may decide, as kept
+  // after the checks. What was turned back, and what the risk officer says of its judgments, is no count of it.
+  const people = [
+    /* 0 */ line("people_analyst", "people_note", "DIS", { people: [{}, {}], judgments: [{}, {}, {}], refused: ["given twice"] }),
+    /* 1 */ line("risk_officer", "people_refused", "DIS"),
+    /* 2 */ line("risk_officer", "judgment_settled", "KO", { happened: true }),
+    /* 3 */ line("people_analyst", "people_note", "KO", { people: [], judgments: [], refused: [] }),
+  ];
+  assert.deepEqual(standings(people, 0).signs.people_analyst, { text: "DIS 人物 2 · 判断 3", lean: "flat" });
+  assert.deepEqual(standings(people, 2).signs.people_analyst, { text: "DIS 人物 2 · 判断 3", lean: "flat" });
+  assert.deepEqual(standings(people, 3).signs.people_analyst, { text: "KO 人物 0 · 判断 0", lean: "flat" });
+  assert.equal(standings([people[1], people[2]], 1).signs.people_analyst, undefined);
 });

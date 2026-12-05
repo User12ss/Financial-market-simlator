@@ -336,6 +336,35 @@ EDGAR_FILINGS_SHOWN: int = int(os.getenv("EDGAR_FILINGS_SHOWN", "5"))
 # Where each ticker's SEC number is kept between runs, with the filings found to be about another company.
 EDGAR_MEMORY_PATH: str = os.getenv("EDGAR_MEMORY_PATH", "").strip() or str(PROJECT_ROOT / "data_store" / "edgar.json")
 
+# --- The human and organisation analyst (a model's seat at the desk's close meeting) ---
+# It is shown no price, no indicator and no forecast, by code: only what the ledger holds about people
+# and the organisation (filings with the SEC, and headlines that are about people and say nothing of
+# the share price). It says who matters, what they are likely to decide and what that would lead to,
+# each with a probability and a number of sessions. The portfolio manager hears it; nothing is sized
+# by it; and each judgment that names a public sign is scored once its days have passed. It speaks
+# of a name only when the ledger holds something telling about it that it has not been shown before.
+# One model call per name. Off, the seat is silent and the meeting is what it was without it.
+PEOPLE_ENABLED: bool = os.getenv("PEOPLE_ENABLED", "true").strip().lower() == "true"
+# The model this seat uses, as "provider:model" (for example "anthropic:claude-opus-5-5"). Empty: the
+# same model as the rest of the desk. A model that is paid for by use is paid for by this seat too.
+PEOPLE_MODEL: str = os.getenv("PEOPLE_MODEL", "").strip()
+# Names it is asked about at one meeting: holdings first, then the names with the most telling new entry.
+PEOPLE_MAX_NAMES: int = int(os.getenv("PEOPLE_MAX_NAMES", "4"))
+# People kept for one name at one meeting, and judgments.
+PEOPLE_MAX_PEOPLE: int = int(os.getenv("PEOPLE_MAX_PEOPLE", "4"))
+PEOPLE_MAX_JUDGMENTS: int = int(os.getenv("PEOPLE_MAX_JUDGMENTS", "5"))
+# The furthest a judgment may look, in sessions from the meeting.
+PEOPLE_MAX_SESSIONS: int = int(os.getenv("PEOPLE_MAX_SESSIONS", "20"))
+# What it is shown of one name: filings, headlines, how far back the headlines go (filings go as far
+# back as they are read), and how much of what a filing says.
+PEOPLE_FILINGS_SHOWN: int = int(os.getenv("PEOPLE_FILINGS_SHOWN", "8"))
+PEOPLE_HEADLINES_SHOWN: int = int(os.getenv("PEOPLE_HEADLINES_SHOWN", "8"))
+PEOPLE_HEADLINE_DAYS: int = int(os.getenv("PEOPLE_HEADLINE_DAYS", "14"))
+PEOPLE_EXCERPT_CHARS: int = int(os.getenv("PEOPLE_EXCERPT_CHARS", "500"))
+# It speaks before the seats that decide. Once the meeting has spent this share of PIPELINE_MAX_COST_USD
+# it asks about no further name, so that what is left is theirs.
+PEOPLE_BUDGET_SHARE: float = float(os.getenv("PEOPLE_BUDGET_SHARE", "0.25"))
+
 # --- Dashboard ---
 # A read-only web page over the journal: python -m dashboard. By default it
 # listens on this machine only. It has no login, so do not point it at a

@@ -13,6 +13,7 @@ const { buildTrail } = await import("../../dashboard/static/js/decisions.js");
 const { meetingBrief, stageRail } = await import("../../dashboard/static/js/brief.js");
 const { shortTitle, talkNetwork } = await import("../../dashboard/static/js/network.js");
 const { meetingRoom, throwPath, SCREEN } = await import("../../dashboard/static/js/meeting.js");
+const { placesFor } = await import("../../dashboard/static/js/figures.js");
 
 const figure = (id, title, seat, more = {}) => ({
   id, title, kind: "llm", group: "宏观组", seat, does: `${title}的职责。`, tone: seat % 7, hair: "short", extra: "none",
@@ -271,9 +272,10 @@ test("a speaker with no figure speaks through the screen, which says who it is a
   assert.ok(voice().classes.has("speaking") && screen().classes.has("voicing"));
   assert.deepEqual(wearing(room.node, "links")[0].children.map((child) => child.attributes.class), ["link-wave", "link-wave late"]);
   // The wave leaves from the middle of the screen, since nobody stands anywhere to leave from.
-  assert.deepEqual([wearing(room.node, "link-wave")[0].attributes.cx, wearing(room.node, "link-wave")[0].attributes.cy].map(Number),
-    [500, Number(((SCREEN.top + SCREEN.bottom) / 2).toFixed(1))]);
-  assert.deepEqual([SCREEN.left, SCREEN.right, SCREEN.top, SCREEN.bottom].map((edge) => Number(edge.toFixed(1))), [260, 740, 192.1, 460.7]);
+  assert.deepEqual([wearing(room.node, "link-wave")[0].attributes.cx, wearing(room.node, "link-wave")[0].attributes.cy]
+    .map((value) => Number(Number(value).toFixed(1))), [550, Number(((SCREEN.top + SCREEN.bottom) / 2).toFixed(1))]);
+  // The screen is a share of the room, so it grew with the room when the room was made larger.
+  assert.deepEqual([SCREEN.left, SCREEN.right, SCREEN.top, SCREEN.bottom].map((edge) => Number(edge.toFixed(1))), [286, 814, 198.9, 477]);
 
   room.seek(5);                                               // a figure again: the screen says nothing of its own
   assert.equal(words(voice()), "");
@@ -289,5 +291,32 @@ test("a speaker with no figure speaks through the screen, which says who it is a
   const [trace] = wearing(room.node, "link-trace");
   const [, x, y] = trace.attributes.d.match(/ ([\d.]+),([\d.]+)$/);
   assert.ok(Number(x) >= SCREEN.left && Number(x) <= SCREEN.right && Number(y) >= SCREEN.top - 0.1 && Number(y) <= SCREEN.bottom + 0.1);
-  assert.ok(Number(x) === 260 || Number(x) === 740 || Math.abs(Number(y) - 164.9) < 0.01 || Math.abs(Number(y) - 460.7) < 0.01);
+  // On an edge, and not somewhere inside it.
+  assert.ok(Math.abs(Number(x) - SCREEN.left) < 0.1 || Math.abs(Number(x) - SCREEN.right) < 0.1
+    || Math.abs(Number(y) - SCREEN.top) < 0.1 || Math.abs(Number(y) - SCREEN.bottom) < 0.1);
+});
+
+test("a roster that keeps a place empty is drawn all the same, in the room and on the map", () => {
+  // The real roster does: eighteen figures on nineteen places, one kept for a seat still to come. Counting figures
+  // where places were meant left the figure at the last place with nowhere to stand, and the room would not open.
+  const gapped = ROSTER.map((persona) => (persona.seat >= 4 ? { ...persona, seat: persona.seat + 1 } : persona));
+  assert.equal(placesFor(ROSTER), 7);
+  assert.equal(placesFor(gapped), 8);
+  assert.equal(placesFor([]), 0);
+
+  const room = meetingRoom({ roster: gapped });
+  room.load(MEETING);
+  room.setMarket(MARKET);
+  room.seek(EVENTS.length - 1);
+  const drawn = [];
+  const walk = (node) => {
+    if (node.tag === "g" && node.dataset && "id" in node.dataset) drawn.push(node.dataset.id);
+    (node.children || []).forEach(walk);
+  };
+  walk(room.node);
+  assert.deepEqual([...new Set(drawn)].sort(), gapped.map((persona) => persona.id).sort());
+
+  const net = talkNetwork({ roster: gapped, onPick() {}, onSeek() {} });
+  net.update(EVENTS, EVENTS.length - 1);
+  assert.ok(wearing(net.node, "net")[0].children.length > 0);
 });

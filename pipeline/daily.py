@@ -158,6 +158,8 @@ class _Run:
     warnings: list[str] = field(default_factory=list)
     degraded: bool = False
     seq: int = 0
+    # Any other model a seat of this run answered with, and the index into its usage log where the run starts.
+    others: list[tuple[LLMClient, int]] = field(default_factory=list)
 
     def problem(self, message: str) -> None:
         """Something went wrong that makes today's signals incomplete."""
@@ -177,6 +179,19 @@ def usage_since(llm: LLMClient, first_call: int) -> UsageSummary:
         input_tokens=sum(call.input_tokens for call in calls),
         output_tokens=sum(call.output_tokens for call in calls),
         model_seconds=round(sum(call.seconds for call in calls), 1),
+        cost_usd=round(sum(priced), 4) if priced else None,
+    )
+
+
+def usage_of(run: _Run) -> UsageSummary:
+    """What a run has used so far: the arm's own model, and any other a seat of it answered with."""
+    parts = [usage_since(run.arm.llm, run.first_call)] + [usage_since(llm, first) for llm, first in run.others]
+    priced = [part.cost_usd for part in parts if part.cost_usd is not None]
+    return UsageSummary(
+        calls=sum(part.calls for part in parts),
+        input_tokens=sum(part.input_tokens for part in parts),
+        output_tokens=sum(part.output_tokens for part in parts),
+        model_seconds=round(sum(part.model_seconds for part in parts), 1),
         cost_usd=round(sum(priced), 4) if priced else None,
     )
 
@@ -412,7 +427,7 @@ class DailyPipeline:
         except Exception as e:  # recorded, and the other arms still run
             message = f"{type(e).__name__}: {e}"
             self.journal.finish_run(
-                run.run_id, "failed", self._now(), usage_since(arm.llm, run.first_call),
+                run.run_id, "failed", self._now(), usage_of(run),
                 snapshot_path=str(data.snapshot_path), error=message,
             )
             return RunResult(arm.name, run.run_id, "failed", message)
@@ -455,7 +470,7 @@ class DailyPipeline:
             regime_reused_from=reused_from,
             views=list(views.values()), debates=debates, proposals=proposals, pm_summary=pm_summary,
             risk=decisions, orders=run.requests, halted=halt,
-            warnings=run.warnings, usage=usage_since(run.arm.llm, run.first_call),
+            warnings=run.warnings, usage=usage_of(run),
         )
 
     def _cached(self, run: _Run, key: str, asked: str, schema: type[T], call: Callable[[], T]) -> T:
@@ -792,7 +807,7 @@ class DailyPipeline:
     # ── Shared pieces ────────────────────────────────────────────────────
 
     def _check_budget(self, run: _Run) -> None:
-        spent = usage_since(run.arm.llm, run.first_call).cost_usd or 0.0
+        spent = usage_of(run).cost_usd or 0.0
         if spent >= config.PIPELINE_MAX_COST_USD:
             raise BudgetExceeded(
                 f"Model calls for this run have cost ${spent:.2f}, at or over the limit of "

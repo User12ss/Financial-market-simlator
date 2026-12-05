@@ -121,8 +121,10 @@ def read(ledger: Ledger, source: FilingsProvider | None, tickers: list[str], now
         # A filing the SEC dates after this moment was not known now. Only a clock set back does this.
         found = [filing for filing in got.filings if filing.accepted <= now]
         count = ledger.add_filings(ticker, found, now)
+        # How many were left for a later reading is kept too: only a reading that left none can say, afterwards,
+        # that a filing of some kind was NOT made.
         ledger.log_fetch(now, "filings", ticker, ok=not got.problems, found=len(found), added=count,
-                         error=" ".join(got.problems))
+                         error=" ".join(got.problems), waiting=got.waiting)
         if got.problems:
             reading.failed.append(ticker)
         reading.added += count
@@ -157,14 +159,18 @@ def in_order(filings: list[LedgerFiling]) -> list[LedgerFiling]:
     officers are of that kind, and say little), and both before the routine
     lines: grants, shares withheld for tax.
     """
-    def rank(entry: LedgerFiling) -> int:
-        if entry.kind != "insider":
-            return 0
-        codes = {trade.get("code") for trade in entry.detail.get("trades", []) if not trade.get("derivative")}
-        if not codes & _MARKET_CODES:
-            return 3
-        return 2 if entry.detail.get("planned") else 1
     return sorted(filings, key=rank)
+
+
+def rank(entry: LedgerFiling) -> int:
+    """How much a filing tells, the most first: 0 what the company or a large holder said, 1 an insider's trade
+    in the market by a decision of the day, 2 one under a trading plan, 3 a routine line."""
+    if entry.kind != "insider":
+        return 0
+    codes = {trade.get("code") for trade in entry.detail.get("trades", []) if not trade.get("derivative")}
+    if not codes & _MARKET_CODES:
+        return 3
+    return 2 if entry.detail.get("planned") else 1
 
 
 def line(entry: LedgerFiling) -> str:
@@ -197,6 +203,59 @@ def said(entry: LedgerFiling) -> dict:
         "accession": entry.accession, "form": entry.form, "title": entry.title,
         "accepted_at": entry.accepted_at.isoformat(), "first_seen": entry.first_seen.isoformat(), "link": entry.link,
     }
+
+
+# ── A filing of a set kind, as a sign code can look for ──────────────────────
+
+@dataclass(frozen=True)
+class Sign:
+    """A kind of filing that shows something has happened at a company.
+
+    `says` is how a model is told of it. An 8-K is told apart by its item
+    (the SEC's own numbering, data.edgar.ITEMS), a Form 4 by its transaction
+    code. An amendment is never the sign: it speaks of what was filed before.
+    """
+
+    says: str
+    form: str
+    item: str = ""
+    code: str = ""
+
+
+SIGNS: dict[str, Sign] = {
+    "officer_change": Sign("the company reports that a director or a senior officer is leaving, or that one has been elected or appointed", "8-K", item="5.02"),
+    "material_agreement": Sign("the company reports entering into a material agreement", "8-K", item="1.01"),
+    "agreement_ended": Sign("the company reports that a material agreement has been ended", "8-K", item="1.02"),
+    "deal_completed": Sign("the company reports completing an acquisition or a sale of assets", "8-K", item="2.01"),
+    "restructuring": Sign("the company reports costs of closing or leaving a business", "8-K", item="2.05"),
+    "impairment": Sign("the company reports a material write-down of assets", "8-K", item="2.06"),
+    "debt_called": Sign("the company reports an event that speeds up or enlarges a debt it owes", "8-K", item="2.04"),
+    "bankruptcy": Sign("the company reports bankruptcy or receivership", "8-K", item="1.03"),
+    "cyber_incident": Sign("the company reports a material cybersecurity incident", "8-K", item="1.05"),
+    "delisting_notice": Sign("the company reports a notice of delisting or of failing a listing rule", "8-K", item="3.01"),
+    "auditor_change": Sign("the company reports a change of its auditor", "8-K", item="4.01"),
+    "non_reliance": Sign("the company reports that financial statements it issued can no longer be relied on", "8-K", item="4.02"),
+    "control_change": Sign("the company reports a change in who controls it", "8-K", item="5.01"),
+    "holder_vote": Sign("the company reports the result of a vote of its shareholders", "8-K", item="5.07"),
+    "insider_sale": Sign("an officer or director reports selling shares in the market, not under a trading plan set up beforehand", "4", code="S"),
+    "insider_purchase": Sign("an officer or director reports buying shares in the market", "4", code="P"),
+    "large_holder": Sign("a holder of more than five per cent files a first Schedule 13D", "SCHEDULE 13D"),
+}
+
+
+def shows(sign: str, filing: LedgerFiling) -> bool:
+    """Whether a filing is the one a sign looks for."""
+    wanted = SIGNS.get(sign)
+    if wanted is None or filing.form != wanted.form:
+        return False
+    if wanted.item:
+        return wanted.item in filing.detail.get("items", [])
+    if wanted.code:
+        traded = any(trade.get("code") == wanted.code and not trade.get("derivative")
+                     for trade in filing.detail.get("trades", []))
+        # A sale under a plan set up months earlier is nobody's decision of the day.
+        return traded and not (wanted.code == "S" and filing.detail.get("planned"))
+    return True
 
 
 def gap(ticker: str, at: str, error: str) -> str:

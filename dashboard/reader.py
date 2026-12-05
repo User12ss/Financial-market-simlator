@@ -1111,4 +1111,12 @@ def today(events: list[dict]) -> dict[str, str]:
         kept = sum(len(event["payload"].get("events") or []) for event in asked)
         refused = sum(len(event["payload"].get("refused") or []) for event in asked)
         lines["scenario_analyst"] = f"看了 {len(asked)} 只股票，提出事件 {kept} 个，另有 {refused} 个被退回"
+    heard = of("people_analyst", "people_note")
+    if heard:
+        people = sum(len(event["payload"].get("people") or []) for event in heard)
+        judged = sum(len(event["payload"].get("judgments") or []) for event in heard)
+        refused = sum(len(event["payload"].get("refused") or []) for event in heard)
+        lines["people_analyst"] = (
+            f"看了 {len(heard)} 只股票，说到 {people} 个人或机构，给出判断 {judged} 条，另有 {refused} 条被退回"
+        )
     return lines

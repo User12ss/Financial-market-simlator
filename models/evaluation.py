@@ -252,6 +252,11 @@ class ArmEvaluation(BaseModel):
                     "seat proposed did (forecast.outcomes.tally, with the counts of what is waiting). None for an "
                     "arm that works no trade back.",
     )
+    people: dict | None = Field(
+        default=None,
+        description="What became of the human and organisation analyst's judgments (pipeline.people.tally). None "
+                    "for an arm with no such seat.",
+    )
     usage: UsageSummary = Field(default_factory=UsageSummary)
     lessons_written: int = 0
     lessons_total: int = 0

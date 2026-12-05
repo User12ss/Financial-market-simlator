@@ -223,13 +223,13 @@ test("the screen in the middle of the room hides nobody's name", async () => {
   const { ROOM, SCREEN } = await import("../../dashboard/static/js/meeting.js");
   const { seats, NAME } = await import("../../dashboard/static/js/figures.js");
   // A name under a figure is as wide as the room one figure is given, and NAME deep below its feet.
-  const behind = (screen) => seats(17, ROOM).map((place, seat) => ({ ...place, seat }))
+  const behind = (screen) => seats(19, ROOM).map((place, seat) => ({ ...place, seat }))
     .filter((place) => !place.side && place.x + ROOM.person.wide / 2 > screen.left && place.x - ROOM.person.wide / 2 < screen.right
       && place.y + NAME > screen.top && place.y < screen.bottom)
     .map((place) => place.seat);
   assert.deepEqual(behind(SCREEN), []);
   // Where the screen's upper edge was while fourteen stood here, the third from the top on either side lost theirs.
-  assert.deepEqual(behind({ ...SCREEN, top: 0.2425 * ROOM.height }), [2, 15]);
+  assert.deepEqual(behind({ ...SCREEN, top: 0.2425 * ROOM.height }), [2, 17]);
 });
 
 test("a figure that has spoken is never said not to have, whether or not its lines add up to a sign", () => {

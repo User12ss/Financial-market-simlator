@@ -352,6 +352,11 @@ export function standings(events, index) {
     } else if (event.speaker === "scenario_analyst" && event.kind === "proposed_events") {
       // The events that passed the checks for the name in hand; none is the usual answer.
       signs.scenario_analyst = { text: t`${event.ticker} 事件 ${(said.events || []).length}`, lean: "flat" };
+    } else if (event.speaker === "people_analyst" && event.kind === "people_note") {
+      // What passed the checks for the name in hand: who matters there, and what they may decide. None is usual.
+      signs.people_analyst = {
+        text: t`${event.ticker} 人物 ${(said.people || []).length} · 判断 ${(said.judgments || []).length}`, lean: "flat",
+      };
     } else if (event.kind === "assessment" && MACRO.has(event.speaker)) {
       signs[event.speaker] = {
         text: `${word("stance", said.stance)} ${two(said.confidence)}`.trim(),

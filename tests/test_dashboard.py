@@ -236,29 +236,34 @@ def test_the_pages_own_logic_passes_its_tests():
 
 # ── Who is in the room ───────────────────────────────────────────────────────
 
-def test_seventeen_figures_stand_in_the_room_four_of_them_code_with_bull_and_bear_face_to_face(client):
+def test_eighteen_figures_stand_in_a_room_of_nineteen_places_four_of_them_code_with_bull_and_bear_face_to_face(client):
     status, body = get(client, "/api/roster")
     roster = body["roster"]
-    assert status == 200 and len(roster) == 17
-    assert sorted(figure["seat"] for figure in roster) == list(range(17))
+    assert status == 200 and len(roster) == 18
+    # Nineteen places, and one of them kept empty for the seat that comes next.
+    assert sorted(figure["seat"] for figure in roster) == [place for place in range(19) if place != 11]
     assert {figure["id"] for figure in roster if figure["kind"] == "rule"} == {
         "risk_officer", "trader", "quant_engineer", "news_desk"}
     seat = {figure["id"]: figure["seat"] for figure in roster}
-    # The manager stands at the top and the seats run clockwise from there, so seat n and seat 17 - n stand at
+    # The manager stands at the top and the places run clockwise from there, so place n and place 19 - n stand at
     # the same height on the two sides of the room: the bull and the bear face each other across the table.
     assert seat["portfolio_manager"] == 0
-    assert seat["bull"] + seat["bear"] == 17 and 2 < seat["bull"] < 7
+    assert seat["bull"] + seat["bear"] == 19 and 2 < seat["bull"] < 8
     # The two places nearest the reader, either side of the middle: the judge, and the seat that speaks last.
-    assert {seat["judge"], seat["scenario_analyst"]} == {8, 9}
+    assert {seat["judge"], seat["scenario_analyst"]} == {9, 10}
     # The scenario analyst's lines go to the quant engineer: not a neighbour, so the line is seen crossing the room.
-    assert 3 < (seat["scenario_analyst"] - seat["quant_engineer"]) % 17 < 14
+    assert 3 < (seat["scenario_analyst"] - seat["quant_engineer"]) % 19 < 16
+    # The human and organisation analyst stands beside the judge. The place that mirrors it across the room is the
+    # empty one. Its lines go to the manager at the top: not a neighbour either.
+    assert seat["people_analyst"] == 8 and 19 - seat["people_analyst"] not in seat.values()
+    assert next(figure for figure in roster if figure["id"] == "people_analyst")["kind"] == "llm"
     assert [stage["id"] for stage in body["stages"]] == [
-        "briefing", "settle", "macro", "views", "forecast", "debate", "proposals", "checks", "risk", "plans",
-        "scenario", "orders"]
+        "briefing", "settle", "macro", "views", "forecast", "people", "debate", "proposals", "checks", "risk",
+        "plans", "scenario", "orders"]
     assert all(figure["title"] and figure["does"] for figure in roster)
     # Each has the mark of its field and what it is a specialist in, and no two share a mark.
     assert all(figure["emblem"] and len(figure["craft"]) >= 3 for figure in roster)
-    assert len({figure["emblem"] for figure in roster}) == 17
+    assert len({figure["emblem"] for figure in roster}) == 18
     # The series sorted under a macro analyst's field are ones the snapshot really records.
     recorded = {symbol for _, _, symbol in MARKET_SERIES} | {series[0] for series in MACRO_SERIES} | {"sectors"}
     reads = {figure["id"]: figure["reads"] for figure in roster}
@@ -275,21 +280,27 @@ def test_the_screen_is_drawn_where_the_room_takes_it_to_be():
     rule = re.search(r"\.holo \{(.*?)\}", (static / "styles.css").read_text(encoding="utf-8"), re.S).group(1)
     # The property itself, not one that ends in its name (border-top, min-width, line-height).
     middle, wide, tall = (float(re.search(rf"(?<![-\w]){name}: ([\d.]+)%", rule).group(1)) for name in ("top", "width", "height"))
-    said = re.search(r"SCREEN = \{ left: (\d+), right: (\d+), top: ([\d.]+) \* 680, bottom: ([\d.]+) \* 680 \}",
+    said = re.search(r"SCREEN = \{\s*left: ([\d.]+) \* ROOM\.width, right: ([\d.]+) \* ROOM\.width, "
+                     r"top: ([\d.]+) \* ROOM\.height, bottom: ([\d.]+) \* ROOM\.height,\s*\}",
                      (static / "js" / "meeting.js").read_text(encoding="utf-8"))
     left, right, upper, lower = (float(value) for value in said.groups())
-    assert (left, right) == (10 * (50 - wide / 2), 10 * (50 + wide / 2))
+    # Each as a share of the room, whatever size the room is.
+    assert left == pytest.approx((50 - wide / 2) / 100) and right == pytest.approx((50 + wide / 2) / 100)
     assert upper == pytest.approx((middle - tall / 2) / 100) and lower == pytest.approx((middle + tall / 2) / 100)
 
 
 def test_every_seat_the_desk_adds_to_a_meeting_has_a_figure_in_the_room():
     # They used to speak through the screen in the middle of the room, with a name and no figure.
+    from agents.ticker.people import PeopleAnalyst
     from agents.ticker.scenario import ScenarioAnalyst
     from pipeline import checkin, quant
 
     seated = {persona.id: persona for persona in personas.ROSTER}
-    assert {checkin.NEWS_DESK[0], quant.QUANT[0], ScenarioAnalyst.id} <= set(seated)
-    assert seated[ScenarioAnalyst.id].kind == "llm"
+    assert {checkin.NEWS_DESK[0], quant.QUANT[0], ScenarioAnalyst.id, PeopleAnalyst.id} <= set(seated)
+    assert seated[ScenarioAnalyst.id].kind == seated[PeopleAnalyst.id].kind == "llm"
+    assert personas.title_of(PeopleAnalyst.id) == "人性与组织分析师"
+    # The page's legend has the stage each of them speaks in.
+    assert {"forecast", "people", "scenario"} <= {stage for stage, _ in personas.STAGES}
     assert seated[checkin.NEWS_DESK[0]].kind == seated[quant.QUANT[0]].kind == "rule"
     # Code says so where it is described, as the risk officer and the trader do.
     assert all("它是代码，不是模型。" in persona.does for persona in personas.ROSTER if persona.kind == "rule")
@@ -353,7 +364,7 @@ def test_each_figures_line_for_the_day_is_counted_from_the_record(client):
     assert first["trader"] == "成交 0 笔，下单 1 张"
     # On the first day everyone the daily pipeline seats has a line. The three seats that only the desk adds to
     # a meeting stand in the room all the same; in a daily run they say nothing, so they have no line here.
-    desk_only = {"news_desk", "quant_engineer", "scenario_analyst"}
+    desk_only = {"news_desk", "quant_engineer", "scenario_analyst", "people_analyst"}
     assert set(first) == {persona.id for persona in personas.ROSTER} - desk_only
     # The next session forms its own macro view, so the macro analysts speak again and nothing is carried over.
     # (What the narrator says of a view that was reused is in the test below this one.)
@@ -392,10 +403,14 @@ def test_a_figures_line_says_what_it_did_and_how_often():
         did("quant_engineer", "backward", "AAA"), did("quant_engineer", "rehearsal", "AAA"),
         did("scenario_analyst", "proposed_events", "AAA", events=[{}, {}], refused=["said twice"]),
         did("scenario_analyst", "proposed_events", "BBB", events=[], refused=[]),
+        did("people_analyst", "people_note", "AAA", people=[{}, {}], judgments=[{}, {}, {}], refused=["given twice"]),
+        did("people_analyst", "people_note", "BBB", people=[], judgments=[], refused=[]),
+        did("risk_officer", "people_refused", "AAA"), did("risk_officer", "judgment_settled", "CCC"),
     ]
     assert today(events) == {
         "quant_engineer": "预测 2 只，倒推 1 只，推演 1 只",
         "scenario_analyst": "看了 2 只股票，提出事件 2 个，另有 1 个被退回",
+        "people_analyst": "看了 2 只股票，说到 2 个人或机构，给出判断 3 条，另有 1 条被退回",
         "central_bank": "立场：偏空，把握度 0.70", "forex": "立场：中性，把握度 0.55", "sentiment": "立场：偏多，把握度 0.60",
         "ticker_analyst": "4 条观点：看多 2，中性 1，看空 1",
         "bull": "在 2 场辩论中发言 3 次", "bear": "在 2 场辩论中发言 2 次",
