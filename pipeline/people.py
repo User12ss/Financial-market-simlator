@@ -14,9 +14,10 @@ Three things, and the seat's own module (agents.ticker.people) does none of them
   record: the model's own knowledge may say how such things usually go, and is
   not evidence of what happened at this company.
 - **How a judgment is scored.** Once its days have passed, by a public sign
-  code can look for: a filing of a set kind, or a word in a later headline.
-  Only what the ledger first held after the meeting counts, and "it did not
-  happen" is said only when the ledger read the name whole through those days.
+  code can look for: a filing of a set kind, or a word in a later headline
+  that names the company. Only what the ledger first held after the meeting
+  counts, and "it did not happen" is said only when the ledger read the name
+  whole through those days.
 """
 
 from __future__ import annotations
@@ -26,9 +27,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
+
 import config
 from data.ledger import Ledger, LedgerFiling
 from data.market_calendar import trading_day_after
+from data.snapshot import company_names
 from forecast.outcomes import word_in
 from models.people import Entry, Judgment, JudgmentDraft, JudgmentScore, PeopleDraft, PeopleNote, PeopleSet, Person
 from pipeline import filings as filing_rules
@@ -354,8 +358,8 @@ def check_note(ticker: str, session: date, draft: PeopleDraft, shown: list[Shown
         )
         judgments.append(judgment)
         kept[place] = judgment
-    return PeopleNote(ticker=ticker, shown=[item.entry for item in shown], people=people, judgments=judgments,
-                      refused=refused, remark=" ".join(draft.remark.split()))
+    return PeopleNote(ticker=ticker, company=company, shown=[item.entry for item in shown], people=people,
+                      judgments=judgments, refused=refused, remark=" ".join(draft.remark.split()))
 
 
 def render_judgment(judgment: Judgment) -> str:
@@ -434,11 +438,17 @@ def score(
     if ledger is None:
         return row.model_copy(update={"status": "unread", "judged_by": "No ledger was at hand to look in."})
     if judgment.sign == "headline":
+        # The ledger keeps under a ticker whatever the feed returned for it, stories about other companies among
+        # them. One of those with the word in it is no sign of anything here: a headline has to name the company,
+        # by the rule that decides which headlines the seat is shown.
+        company = next((note.company for note in found.notes if note.ticker == judgment.ticker), "")
         titles, whole = ledger.read_between(
             judgment.ticker, trading_day_after(found.session_date, 1), judgment.last_on, found.asked_at)
-        seen = [title for title in titles if any(word_in(word, title) for word in judgment.sign_keywords)]
-        what = f"A headline: \"{seen[0]}\"." if seen else "No headline with " + " or ".join(
-            repr(word) for word in judgment.sign_keywords) + "."
+        seen = [title for title in titles if names_company(title, judgment.ticker, company)
+                and any(word_in(word, title) for word in judgment.sign_keywords)]
+        words = " or ".join(repr(word) for word in judgment.sign_keywords)
+        what = (f"A headline: \"{seen[0]}\"." if seen
+                else f"No headline that names the company has {words}." if company else f"No headline with {words}.")
     else:
         sign = filing_rules.SIGNS[judgment.sign]
         filed, whole = ledger.filings_between(
@@ -463,6 +473,33 @@ def score(
     })
 
 
+def _named(journal, found: PeopleSet, have: dict) -> PeopleSet:
+    """`found`, with the company's name on each note that was kept before the name was and still has a headline
+    sign to be judged by: read from the snapshot its meeting was held on, where the seat's own name for it came from.
+
+    The record is not rewritten. Where the snapshot cannot be read, or has no name for the ticker, the note
+    stays without one and every headline under the ticker counts, as it did when the note was kept.
+    """
+    def still_open(judgment: Judgment) -> bool:
+        was = have.get((judgment.ticker, judgment.key))
+        return was is None or was.status not in FINAL
+
+    def waits_on_a_headline(note: PeopleNote) -> bool:
+        return not note.company and any(
+            judgment.sign == "headline" and still_open(judgment) for judgment in note.judgments)
+
+    if not any(waits_on_a_headline(note) for note in found.notes):
+        return found
+    try:
+        [row] = journal.rows("SELECT snapshot_path FROM runs WHERE run_id = ?", (found.run_id,))
+        names = company_names(row["snapshot_path"])
+    except (OSError, TypeError, ValueError, ValidationError):    # no such run, no path, no file, or not a snapshot
+        return found
+    return found.model_copy(update={"notes": [
+        note.model_copy(update={"company": names.get(note.ticker, "")}) if waits_on_a_headline(note) else note
+        for note in found.notes]})
+
+
 def reconcile(journal, arm: str, ledger: Ledger | None, as_of: datetime) -> list[JudgmentScore]:
     """Bring every judgment on record up to `as_of`. Returns the ones settled just now.
 
@@ -472,6 +509,7 @@ def reconcile(journal, arm: str, ledger: Ledger | None, as_of: datetime) -> list
     settled: list[JudgmentScore] = []
     for found in journal.people_sets(arm):
         have = {(row.ticker, row.key): row for row in journal.judgment_scores(arm, found.session_date)}
+        found = _named(journal, found, have)
         changed: list[JudgmentScore] = []
         for note in found.notes:
             for judgment in note.judgments:
@@ -488,6 +526,19 @@ def reconcile(journal, arm: str, ledger: Ledger | None, as_of: datetime) -> list
         if changed:
             journal.save_judgment_scores(changed)
     return settled
+
+
+def unsaid(journal, arm: str) -> list[JudgmentScore]:
+    """The settled judgments whose outcome no meeting on record has said, in the order they were made.
+
+    Who settled one does not matter. The evaluation brings the judgments up to date too, and on an ordinary
+    evening it runs before the close meeting and gets there first: a meeting that said only what it settled
+    itself would say almost nothing. One that named no sign was never waited on, and nothing is said of it.
+    """
+    said = journal.judgments_said(arm)
+    return [row for row in journal.judgment_scores(arm)
+            if row.status in FINAL and row.sign != "none"
+            and (row.session_date.isoformat(), row.ticker, row.key, row.label) not in said]
 
 
 def waiting_names(journal, arm: str) -> list[str]:

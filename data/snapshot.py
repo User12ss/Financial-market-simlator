@@ -337,6 +337,13 @@ def load_snapshot(path: str | Path) -> Snapshot:
     return Snapshot.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
+def company_names(path: str | Path) -> dict[str, str]:
+    """The name a snapshot gives each company, by ticker, and nothing else of it: for a caller that is to know
+    what a company is called and is not to be handed a price. A ticker the source gave no name for is left out."""
+    return {ticker: item.fundamentals.name for ticker, item in load_snapshot(path).tickers.items()
+            if item.fundamentals is not None and item.fundamentals.name}
+
+
 # ── Command line ─────────────────────────────────────────────────────────────
 
 def describe(snapshot: Snapshot) -> list[str]:

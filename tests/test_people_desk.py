@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
 from agents.ticker.people import PeopleAnalyst
 from evaluation.report import to_markdown
 from evaluation.run import evaluate
+from data.models import NewsItem
 from data.snapshot import load_snapshot
 from execution.paper import PaperBroker
 from models.people import PeopleDraft
@@ -173,6 +175,7 @@ def test_what_it_said_is_kept_when_the_meeting_finishes_with_every_judgment_wait
     assert found.asked_at.isoformat() == desk.journal.meeting(result.run_id)["as_of"]
     [note] = found.notes
     assert note.ticker == "UPA" and [entry.entry_id for entry in note.shown][0] == "E-1" and len(note.shown) == 2
+    assert note.company == "UPA Corp"                                        # the name the seat was told, kept with it
     assert [(row.key, row.status, row.last_on, row.probability) for row in desk.journal.judgment_scores(ARM)] == [
         ("1", "pending", date(2026, 11, 30), 0.3), ("2", "cannot_be_judged", date(2026, 12, 7), 0.4)]
 
@@ -228,6 +231,134 @@ def test_a_judgment_that_comes_due_is_settled_at_a_later_meeting_and_said(tmp_pa
     # Said once: the next meeting has nothing to settle.
     wednesday = hold(desk, ny(18, 18, 30))
     assert said(desk, wednesday.run_id, "judgment_settled") == []
+
+
+DID_NOT = ('UPA, "A successor is named" (30% by 2026-11-16): it did not happen. No filing in which the company reports '
+           "that a director or a senior officer is leaving, or that one has been elected or appointed.")
+
+
+def due_on_monday(tmp_path):
+    """A desk that heard on Friday a judgment with one session to run and one that names no sign, and has held
+    Monday's meeting. Nothing is filed afterwards: read whole on Tuesday, the first one did not happen."""
+    reply = people_said(judgments=[judgment_said("A successor is named", 0.3, 1, cited=(1,)),
+                                   judgment_said("In words only", 0.5, 2, cited=(1,), sign="none")], remark="Soon.")
+    desk = a_desk(tmp_path, reply=reply)
+    hold(desk, ny(13, 18, 30))
+    desk.llm.replies[ProposalSetDraft] = proposals(("UPA", "hold", 0.6), ("UPB", "hold", 0.6))
+    desk.llm.replies[PeopleDraft] = people_said()
+    monday = hold(desk, ny(16, 18, 30))
+    assert said(desk, monday.run_id, "judgment_settled") == []
+    return desk
+
+
+def test_what_the_evaluation_settled_before_the_meeting_is_still_said_at_it_and_said_once(tmp_path):
+    desk = due_on_monday(tmp_path)
+    # As on every real evening: the name has been read during the day, and the evaluation runs a quarter of an
+    # hour before the close meeting and writes the outcome down first.
+    desk.ledger.log_fetch(ny(17, 8, 0), "filings", "UPA")
+    measured(desk, ny(17, 18, 15))
+    first = desk.journal.judgment_scores(ARM)[0]
+    assert (first.status, first.happened, first.scored_on) == ("scored", False, TUESDAY)
+
+    tuesday = hold(desk, ny(17, 18, 30))
+    [settled] = said(desk, tuesday.run_id, "judgment_settled")
+    assert (settled.speaker, settled.addressed_to, settled.ticker, settled.remark) == (
+        "risk_officer", "people_analyst", "UPA", DID_NOT)
+    assert settled.payload["brier"] == 0.09
+    # Said once. And the one that named no sign was never waited on: nothing is said of it, then or later.
+    measured(desk, ny(18, 18, 15))
+    wednesday = hold(desk, ny(18, 18, 30))
+    assert said(desk, wednesday.run_id, "judgment_settled") == []
+
+
+def test_what_a_meeting_that_failed_said_is_said_again_by_the_one_held_in_its_place(tmp_path):
+    desk = due_on_monday(tmp_path)
+    desk.llm.replies[ProposalSetDraft] = RuntimeError("the process was killed here")
+    failed = hold(desk, ny(17, 18, 30))
+    assert failed.status == "failed"
+    assert [event.remark for event in said(desk, failed.run_id, "judgment_settled")] == [DID_NOT]
+    assert desk.journal.judgment_scores(ARM)[0].status == "scored"      # written down, by a meeting that is not on record
+
+    desk.llm.replies[ProposalSetDraft] = proposals(("UPA", "hold", 0.6), ("UPB", "hold", 0.6))
+    retried = hold(desk, ny(17, 19, 30))                                # the desk tries a close meeting again an hour on
+    assert retried.status == "ok" and retried.run_id != failed.run_id
+    assert [event.remark for event in said(desk, retried.run_id, "judgment_settled")] == [DID_NOT]
+    wednesday = hold(desk, ny(18, 18, 30))
+    assert said(desk, wednesday.run_id, "judgment_settled") == []
+
+
+def test_a_session_held_again_says_again_what_the_meeting_it_replaces_said(tmp_path):
+    desk = due_on_monday(tmp_path)
+    first = hold(desk, ny(17, 18, 30))
+    assert [event.remark for event in said(desk, first.run_id, "judgment_settled")] == [DID_NOT]
+    again = held_again(desk)
+    assert again.status == "ok" and again.run_id != first.run_id
+    # The meeting on record is the second one, and a reader of it finds the outcome there.
+    assert [event.remark for event in said(desk, again.run_id, "judgment_settled")] == [DID_NOT]
+    wednesday = hold(desk, ny(18, 18, 30))
+    assert said(desk, wednesday.run_id, "judgment_settled") == []
+
+
+def test_a_session_held_again_says_nothing_of_what_its_first_holding_heard(tmp_path):
+    # A judgment that follows one with no sign cannot be judged either, and that is written down the first time
+    # anything brings the judgments up to date: here the evaluation, the same evening.
+    reply = people_said(judgments=[
+        judgment_said("In words only", 0.5, 2, cited=(1,), sign="none"),
+        judgment_said("Then the board is reshuffled", 0.4, 3, cited=(1,), follows=1, sign="holder_vote")], remark="Soon.")
+    desk = a_desk(tmp_path, reply=reply)
+    hold(desk, ny(13, 18, 30))
+    measured(desk, ny(13, 18, 45))
+    assert [row.status for row in desk.journal.judgment_scores(ARM)] == ["cannot_be_judged", "cannot_be_judged"]
+    assert [(row.key, row.sign) for row in people_rules.unsaid(desk.journal, ARM)] == [("2", "holder_vote")]
+
+    # Held again, the session's meeting replaces what the first holding heard. It is not the place to say what
+    # became of a judgment that is about to be set aside.
+    again = held_again(desk)
+    assert again.status == "ok" and said(desk, again.run_id, "judgment_settled") == []
+    assert [row.status for row in desk.journal.judgment_scores(ARM)] == ["cannot_be_judged", "pending"]
+    # The judgment the second holding kept is said once it is settled, at the next session's meeting.
+    desk.llm.replies[ProposalSetDraft] = proposals(("UPA", "hold", 0.6), ("UPB", "hold", 0.6))
+    desk.llm.replies[PeopleDraft] = people_said()
+    monday = hold(desk, ny(16, 18, 30))
+    assert [event.remark for event in said(desk, monday.run_id, "judgment_settled")] == [
+        'UPA, "Then the board is reshuffled": Judgment (1), which it follows, cannot be judged.']
+
+
+def test_a_judgment_kept_before_the_companys_name_was_is_judged_by_the_name_its_meeting_had(tmp_path):
+    def kept_without_the_name(folder):
+        reply = people_said(judgments=[judgment_said("A successor is named", 0.3, 1, cited=(1,), sign="headline",
+                                                     keywords=("successor",))], remark="Soon.")
+        desk = a_desk(tmp_path / folder, reply=reply)
+        result = hold(desk, ny(13, 18, 30))
+        [found] = desk.journal.people_sets(ARM)
+        assert [note.company for note in found.notes] == ["UPA Corp"]
+        old = found.model_copy(update={"notes": [note.model_copy(update={"company": ""}) for note in found.notes]})
+        with desk.journal.transaction():
+            desk.journal.write("UPDATE people_sets SET set_json = ? WHERE arm = ?", (old.model_dump_json(), ARM))
+        # Monday: under UPA's ticker the feed returns a story about another company's successor, and the
+        # evening's reading closes the day.
+        story = NewsItem(title="Bolt Motors names a successor to its founder", publisher="Wire",
+                         published=ny(16, 10, 0), link="n1")
+        desk.ledger.add_headlines("UPA", [story], ny(16, 11, 0))
+        desk.ledger.log_fetch(ny(16, 11, 0), "headlines", "UPA", found=1, added=1)
+        desk.ledger.log_fetch(ny(16, 18, 0), "headlines", "UPA", found=1, added=0)
+        return desk, result
+
+    desk, _ = kept_without_the_name("read")
+    [row] = people_rules.reconcile(desk.journal, ARM, desk.ledger, ny(17, 9, 0))
+    assert (row.status, row.happened, row.judged_by) == (
+        "scored", False, "No headline that names the company has 'successor'.")
+    assert desk.journal.people_sets(ARM)[0].notes[0].company == ""           # the record itself is left as it was
+
+    # The snapshot gone as well, or no longer one: there is no name to go by, and it is judged as it was before,
+    # by any headline under the ticker. Nothing breaks off.
+    for folder, spoil in (("gone", Path.unlink), ("garbled", lambda path: path.write_text("{not a snapshot"))):
+        desk, result = kept_without_the_name(folder)
+        [at] = desk.journal.rows("SELECT snapshot_path FROM runs WHERE run_id = ?", (result.run_id,))
+        spoil(Path(at["snapshot_path"]))
+        [row] = people_rules.reconcile(desk.journal, ARM, desk.ledger, ny(17, 9, 0))
+        assert (row.happened, row.judged_by) == (
+            True, 'A headline: "Bolt Motors names a successor to its founder".'), folder
 
 
 def test_a_name_with_a_judgment_waiting_is_read_though_the_meeting_no_longer_looks_at_it(tmp_path):

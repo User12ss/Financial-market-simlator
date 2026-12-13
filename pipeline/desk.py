@@ -361,7 +361,13 @@ class _DeskClose(DailyPipeline):
         # What is settled here is written down at once, not when the meeting finishes: it is about earlier meetings'
         # judgments and is true whatever becomes of this one. Broken off half-way, the rows already settled stay
         # settled and the rest are looked at again, with the same result.
-        for row in people_rules.reconcile(self.journal, arm, self.ledger, self.as_of):
+        people_rules.reconcile(self.journal, arm, self.ledger, self.as_of)
+        # Said here is every outcome no meeting on record has said, whoever wrote it down: the evaluation runs
+        # before this meeting each evening and settles most of them first. A judgment of this session's own
+        # meeting, held before and now held again, is not among them: what that meeting left is set aside.
+        for row in people_rules.unsaid(self.journal, arm):
+            if row.session_date == session:
+                continue
             self._say(run, PEOPLE_STAGE, RISK_OFFICER, PeopleAnalyst.id, "judgment_settled", ticker=row.ticker,
                       remark=people_rules.in_words(row), payload=row.model_dump(mode="json"))
         seen: dict[str, set[str]] = {}

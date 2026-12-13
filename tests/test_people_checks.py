@@ -289,6 +289,7 @@ def test_what_passes_is_kept_as_given_with_the_entries_it_rests_on(tmp_path):
     ))
 
     assert note.ticker == "ACME" and note.refused == [] and note.remark == "The finance chief is on her way out."
+    assert note.company == "Acme Corp"                  # kept: a later headline has to give it to count as a sign
     assert [entry.number for entry in note.shown] == list(range(1, 9))
     [dana] = note.people
     assert (dana.who, dana.cited, dana.cited_numbers, dana.unsupported) == ("Dana Reed", ["E-1", dana.cited[1]], [1, 6], [])
@@ -502,10 +503,10 @@ def a_set(note) -> PeopleSet:
     return PeopleSet(arm="desk/fake/a", session_date=SESSION, run_id="r1", created_at=ASKED, asked_at=ASKED, notes=[note])
 
 
-def scored(tmp_path, drafts, at, read_at=None, add=(), headlines=()):
+def scored(tmp_path, drafts, at, read_at=None, add=(), headlines=(), company="Acme Corp"):
     """The scores of `drafts` at `at`, on ACME's ledger with `add` filed and `headlines` seen afterwards."""
     ledger = a_ledger(tmp_path)
-    found = a_set(people.check_note("ACME", SESSION, answer(judgments=drafts), people.gather(ledger, "ACME", ASKED, set()), "Acme Corp"))
+    found = a_set(people.check_note("ACME", SESSION, answer(judgments=drafts), people.gather(ledger, "ACME", ASKED, set()), company))
     for entry, seen_at in add:
         ledger.add_filings("ACME", [entry], seen_at)
     for item, seen_at in headlines:
@@ -562,21 +563,43 @@ def test_a_filing_sign_is_judged_by_what_was_filed_after_the_meeting_and_within_
         assert (other.status, other.happened) == ("scored", False), kind
 
 
-def test_a_headline_sign_is_judged_by_a_word_in_a_later_headline(tmp_path):
+def test_a_headline_sign_is_judged_by_a_word_in_a_later_headline_that_names_the_company(tmp_path):
     drafts = [judgment(sign="headline", keywords=["successor"], within=3)]
-    over = ny(20, 0, 0)
-    news = NewsItem(title="Acme picks a successor to Reed", publisher="Wire", published=ny(18, 10, 0), link="n1")
-    [came] = scored(tmp_path, drafts, at=over, read_at=ny(19, 18, 0), headlines=[(news, ny(18, 11, 0))])
+    over, read = ny(20, 0, 0), ny(19, 18, 0)
+    none = "No headline that names the company has 'successor'."
+
+    def story(title, link):
+        return NewsItem(title=title, publisher="Wire", published=ny(18, 10, 0), link=link), ny(18, 11, 0)
+
+    [came] = scored(tmp_path, drafts, at=over, read_at=read, headlines=[story("Acme picks a successor to Reed", "n1")])
     assert (came.status, came.happened, came.brier) == ("scored", True, 0.49)
     assert came.judged_by == 'A headline: "Acme picks a successor to Reed".'
 
-    [missed] = scored(tmp_path / "a", drafts, at=over, read_at=ny(19, 18, 0))
-    assert (missed.status, missed.happened) == ("scored", False) and missed.judged_by == "No headline with 'successor'."
+    [missed] = scored(tmp_path / "a", drafts, at=over, read_at=read)
+    assert (missed.status, missed.happened, missed.judged_by) == ("scored", False, none)
     [unread] = scored(tmp_path / "b", drafts, at=over)
     assert unread.status == "unread"
-    other = NewsItem(title="Acme board meets its lenders", publisher="Wire", published=ny(18, 10, 0), link="n2")
-    [another] = scored(tmp_path / "c", drafts, at=over, read_at=ny(19, 18, 0), headlines=[(other, ny(18, 11, 0))])
-    assert (another.status, another.happened, another.judged_by) == ("scored", False, "No headline with 'successor'.")
+    [another] = scored(tmp_path / "c", drafts, at=over, read_at=read, headlines=[story("Acme board meets its lenders", "n2")])
+    assert (another.status, another.happened, another.judged_by) == ("scored", False, none)
+
+    # The feed returns stories about other companies under a ticker, and the ledger keeps what it returned. A
+    # headline that has the word and is about somebody else's successor bears nothing out here.
+    elsewhere = story("Bolt Motors picks a successor to its founder", "n3")
+    [not_ours] = scored(tmp_path / "d", drafts, at=over, read_at=read, headlines=[elsewhere])
+    assert (not_ours.status, not_ours.happened, not_ours.brier, not_ours.judged_by) == ("scored", False, 0.09, none)
+    # The one that counts is the one that names the company, by a word of its name or by its ticker, wherever it stands.
+    by_ticker = story("Who follows Reed? ACME successor to be named on Friday", "n4")
+    [ours] = scored(tmp_path / "e", drafts, at=over, read_at=read, headlines=[elsewhere, by_ticker])
+    assert (ours.happened, ours.judged_by) == (True, 'A headline: "Who follows Reed? ACME successor to be named on Friday".')
+    # Still waiting for a reading: what is written beside it is of this company too.
+    [waits] = scored(tmp_path / "f", drafts, at=over, headlines=[elsewhere])
+    assert waits.status == "unread" and waits.judged_by.startswith(none + " The ledger has not read")
+
+    # With no name to go by nothing can be told, and every headline under the ticker counts: as with what the seat is shown.
+    [nameless] = scored(tmp_path / "g", drafts, at=over, read_at=read, headlines=[elsewhere], company="")
+    assert (nameless.happened, nameless.judged_by) == (True, 'A headline: "Bolt Motors picks a successor to its founder".')
+    [nothing] = scored(tmp_path / "h", drafts, at=over, read_at=read, company="")
+    assert (nothing.happened, nothing.judged_by) == (False, "No headline with 'successor'.")
 
 
 def test_a_judgment_in_words_only_is_never_scored_and_one_that_follows_another_waits_for_it(tmp_path):

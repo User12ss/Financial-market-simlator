@@ -110,9 +110,10 @@ def _people(record: dict) -> list[str]:
         "The human and organisation analyst reads what the ledger holds about people and organisations, and is "
         "shown no price. Each of its judgments says that something will be decided or will follow within a number of "
         "sessions, with a probability. Where it names a public sign (a filing with the SEC of a set kind, or a word "
-        "in a later headline), code looks for that sign once the days have passed, in what the ledger first held "
-        "after the meeting. \"It did not happen\" is concluded only when the ledger read the name whole through those "
-        f"days; a judgment still waiting for such a reading {UNREAD_DAYS} days after its last day is given up, "
+        "in a later headline that names the company), code looks for that sign once the days have passed, in what "
+        "the ledger first held after the meeting. \"It did not happen\" is concluded only when the ledger read the "
+        f"name whole through those days; a judgment still waiting for such a reading {UNREAD_DAYS} days after its "
+        "last day is given up, "
         "whatever was seen. Brier score: 0 for a certain and correct call, 1 for a certain and wrong one; always "
         "saying 50% scores 0.250.", "",
         f"{record['judgments']} judgment(s). {record['scored']} settled by a sign; {record['waiting']} waiting "

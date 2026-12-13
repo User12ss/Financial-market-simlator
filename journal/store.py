@@ -814,6 +814,24 @@ class Journal:
         rows = self._db.execute(sql + " ORDER BY session_date, ticker, CAST(key AS INTEGER)", params)
         return [JudgmentScore.model_validate_json(row["score_json"]) for row in rows]
 
+    def judgments_said(self, arm: str) -> set[tuple[str, str, str, str]]:
+        """The judgments whose outcome a meeting of the arm has said: for each, the session it was made at, its
+        name, its number and its wording.
+
+        Only a meeting on record counts. What was said at one that failed, or at one that was held again
+        since, is found by nobody who reads the meetings, and is to be said again.
+        """
+        marks = ",".join("?" * len(COMPLETED))
+        rows = self._db.execute(
+            "SELECT e.event_json FROM events e JOIN runs r ON r.run_id = e.run_id "
+            f"WHERE r.arm = ? AND r.status IN ({marks}) AND e.kind = 'judgment_settled'", (arm, *COMPLETED),
+        )
+        said = set()
+        for row in rows:
+            payload = Event.model_validate_json(row["event_json"]).payload
+            said.add(tuple(str(payload.get(field, "")) for field in ("session_date", "ticker", "key", "label")))
+        return said
+
     # ── The desk's plans ─────────────────────────────────────────────────
 
     def save_plans(self, plans: list[Plan]) -> None:

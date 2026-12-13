@@ -107,6 +107,11 @@ class PeopleNote(BaseModel):
     """What the seat said of one name at one meeting, after the checks."""
 
     ticker: str
+    company: str = Field(
+        default="",
+        description="The company's name as the seat was told it. A later headline has to give it, or the ticker, "
+                    "to count as the sign of a judgment. Empty in a note kept before the name was.",
+    )
     shown: list[Entry] = Field(default_factory=list)
     people: list[Person] = Field(default_factory=list)
     judgments: list[Judgment] = Field(default_factory=list)
