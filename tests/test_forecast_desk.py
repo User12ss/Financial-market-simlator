@@ -9,8 +9,9 @@ import pytest
 
 from data.providers import DataError
 from data.snapshot import KEPT_BARS, load_snapshot
+from evaluation.run import evaluate
 from forecast.params import ForecastError, ParamStore
-from models.forecast import ForecastSet
+from models.forecast import ForecastScore, ForecastSet
 from models.planning import ScenarioDraft
 from models.signals import ProposalSetDraft, TickerViewDraft
 from pipeline import desk as desk_module
@@ -200,6 +201,107 @@ def test_forecasts_that_come_due_are_set_against_what_happened_at_the_next_close
     import math
     assert rise.realized == pytest.approx(math.log(frame["close"].iloc[-1] / frame["close"].iloc[-2]), abs=1e-6)
     assert rise.stop_touched in (True, False) and 0 <= rise.pit <= 1
+
+
+def reconciled_first(desk, moment):
+    """As on every real evening: the evaluation runs before the close meeting, and reconciles what came due first."""
+    evaluate(desk.journal, desk.market, now=moment, arms=[ARM], simulations=5, benchmark="RISE")
+    return [score for score in desk.journal.forecast_scores(ARM) if score.status == "scored"]
+
+
+def held_again(desk, moment):
+    """The session's close meeting, held once more."""
+    desk.clock.now = moment
+    return desk_module._DeskClose(
+        [desk.arm], builder=desk.builder, journal=desk.journal, universe=desk.universe, runs_dir=desk.runs_dir,
+        snapshot_dir=desk.snapshot_dir, now=desk.clock, ledger=desk.ledger, forecast_dir=desk.forecast_dir,
+    ).run(force=True)[0]
+
+
+def test_forecasts_the_evaluation_reconciled_first_are_still_said_at_the_meeting_and_said_once(tmp_path):
+    """Found in the first real week: ten days had forecasts come due, and two meetings of eleven said so."""
+    desk = forecast_desk(tmp_path, ny(23, 18, 30))
+    hold(desk, ny(23, 18, 30))
+    assert len(reconciled_first(desk, ny(24, 18, 15))) == 2          # written down a quarter of an hour before the meeting
+    tuesday = hold(desk, ny(24, 18, 30))
+    line = said(desk, tuesday.run_id, "forecast_scores")[0]
+    assert line.remark.startswith("2 forecast(s) came due and were set against what happened. 1 session ahead, "
+                                  "2 forecast(s) made on 1 day(s): the outcome fell ")
+    assert line.payload["due_now"] == 2 and line.payload["card"]["scored"] == 2
+    # The line names what it reports: that is how the next meeting can tell what has been said.
+    assert line.payload["due"] == [["2026-11-23", "CLMB", "1"], ["2026-11-23", "RISE", "1"]]
+    assert len(reconciled_first(desk, ny(25, 18, 15))) == 4
+    wednesday = hold(desk, ny(25, 18, 30))
+    later = said(desk, wednesday.run_id, "forecast_scores")[0]
+    assert later.payload["due"] == [["2026-11-24", "CLMB", "1"], ["2026-11-24", "RISE", "1"]]
+    assert later.payload["due_now"] == 2 and later.payload["card"]["scored"] == 4
+
+
+def test_what_a_meeting_that_failed_said_came_due_is_said_again_by_the_one_held_in_its_place(tmp_path, monkeypatch):
+    desk = forecast_desk(tmp_path, ny(23, 18, 30))
+    hold(desk, ny(23, 18, 30))
+    with monkeypatch.context() as broken:
+        broken.setattr(desk_module._DeskClose, "_proposals", failing)
+        failed = hold(desk, ny(24, 18, 30))
+    assert failed.status == "failed"
+    assert said(desk, failed.run_id, "forecast_scores")[0].payload["due_now"] == 2
+    # Written down, by a meeting that is not on record: nobody who reads the meetings finds it said.
+    assert sum(1 for score in desk.journal.forecast_scores(ARM) if score.status == "scored") == 2
+    retried = hold(desk, ny(24, 19, 45))
+    assert retried.status == "ok" and retried.run_id != failed.run_id
+    line = said(desk, retried.run_id, "forecast_scores")[0]
+    assert line.payload["due"] == [["2026-11-23", "CLMB", "1"], ["2026-11-23", "RISE", "1"]]
+    wednesday = hold(desk, ny(25, 18, 30))
+    assert said(desk, wednesday.run_id, "forecast_scores")[0].payload["due"] == [
+        ["2026-11-24", "CLMB", "1"], ["2026-11-24", "RISE", "1"]]
+
+
+def test_a_session_held_again_says_again_what_the_meeting_it_replaces_said_came_due(tmp_path):
+    desk = forecast_desk(tmp_path, ny(23, 18, 30))
+    hold(desk, ny(23, 18, 30))
+    first = hold(desk, ny(24, 18, 30))
+    assert said(desk, first.run_id, "forecast_scores")[0].payload["due_now"] == 2
+    again = held_again(desk, ny(24, 19, 0))
+    assert again.status == "ok" and again.run_id != first.run_id
+    # The meeting on record is the second one, and a reader of it finds there what came due.
+    line = said(desk, again.run_id, "forecast_scores")[0]
+    assert line.payload["due"] == [["2026-11-23", "CLMB", "1"], ["2026-11-23", "RISE", "1"]]
+    assert line.payload["card"]["scored"] == 2 and line.payload["card"]["pending"] == 14
+    wednesday = hold(desk, ny(25, 18, 30))
+    assert said(desk, wednesday.run_id, "forecast_scores")[0].payload["due"] == [
+        ["2026-11-24", "CLMB", "1"], ["2026-11-24", "RISE", "1"]]
+
+
+class Heard:
+    """A journal of which only one thing is asked: what the meetings on record said."""
+
+    def __init__(self, *lines):
+        self.lines = list(lines)
+
+    def said(self, arm, kind):
+        assert (arm, kind) == (ARM, "forecast_scores")
+        return self.lines
+
+
+def test_which_scores_no_meeting_on_record_has_said_came_due():
+    def score(ticker, matures, status="scored"):
+        return ForecastScore(arm=ARM, session_date=MONDAY, ticker=ticker, sessions=1, matures_on=matures,
+                             status=status, scored_on=WEDNESDAY)
+
+    rows = [score("CLMB", TUESDAY), score("RISE", WEDNESDAY), score("GAIN", WEDNESDAY, "pending"),
+            score("LATE", TUESDAY, "unpriced")]
+    assert quant.unsaid(Heard(), ARM, "forecast_scores", rows) == rows[:2]             # only what has been scored
+    listed = (WEDNESDAY, {"due_now": 1, "due": [["2026-11-23", "RISE", "1"]]})
+    assert quant.unsaid(Heard(listed), ARM, "forecast_scores", rows) == rows[:1]
+    # A score worked out late (its prices were not at hand on its day) is said when it is, whatever was said since.
+    priced = rows[:3] + [score("LATE", TUESDAY)]
+    assert quant.unsaid(Heard(listed), ARM, "forecast_scores", priced) == [priced[0], priced[3]]
+    # A line from before the list was kept (2026-12-12) is taken to have covered everything due by its day:
+    # its summary of the record did.
+    old = (TUESDAY, {"due_now": 1, "card": {}})
+    assert quant.unsaid(Heard(old), ARM, "forecast_scores", rows) == rows[1:2]
+    assert quant.unsaid(Heard(old, listed), ARM, "forecast_scores", rows) == []
+    assert quant.unsaid(Heard((MONDAY, {"due_now": 0}), old), ARM, "forecast_scores", priced) == rows[1:2]
 
 
 def test_the_parameters_are_estimated_once_a_week(tmp_path):

@@ -115,6 +115,9 @@ def reconcile(
     forecast whose prices are missing stays unpriced and is tried again next
     time. A score that has settled is kept as it is. One that has not is
     worked out again, and stands only if the prices have gone missing since.
+    What a meeting says has come due is not the second of these: whoever
+    calls this first finds them, and that is usually the evaluation (see
+    `pipeline.quant.unsaid`).
     """
     before = {(s.session_date, s.ticker, s.sessions): s for s in journal.forecast_scores(arm)}
     scores, fresh = [], []

@@ -28,8 +28,8 @@ from forecast.params import MARKET, ParamStore, Params, for_session
 from forecast.scoring import card, frame_of, in_words, reconcile, score_one
 from forecast.weights import lean, track
 from journal.store import Journal
-from models.forecast import Backward, ForecastSet, TickerForecast
-from models.planning import BackwardSet, ProposedEvent
+from models.forecast import Backward, ForecastScore, ForecastSet, TickerForecast
+from models.planning import BackwardSet, EventScore, OutcomeScore, ProposedEvent
 from models.signals import TickerView
 from models.trading import Account, Position
 from pipeline.scenario import for_engine
@@ -227,11 +227,42 @@ def book_line(forecasts: ForecastSet) -> Line:
     return Line("book_forecast", text, book.model_dump(mode="json"))
 
 
-def scores_line(arm: str, scores: list, fresh: list) -> Line:
+def mark(score) -> list[str]:
+    """How a line names a score it reports as having come due: enough to find it again."""
+    if isinstance(score, ForecastScore):
+        return [score.session_date.isoformat(), score.ticker, str(score.sessions)]
+    if isinstance(score, OutcomeScore):
+        return ["ending", score.session_date.isoformat(), score.ticker, score.basis]
+    return ["event", score.session_date.isoformat(), score.ticker, score.key]
+
+
+def unsaid(journal: Journal, arm: str, kind: str, scores: list) -> list:
+    """Of the scores at hand, those worked out that no meeting on record has said came due.
+
+    Who worked a score out is not asked. On a real evening the evaluation runs a quarter of an hour before
+    the close meeting and reconciles first: a meeting that reported only what its own reconciling found new
+    said nothing on most days. What a meeting said is read from its own line of this `kind`, which lists
+    what it reported. A meeting that failed, or one held again since, is not on record, and what it said
+    is said again. A line from before the list was kept is taken to have covered everything that had come
+    due by its day, as its summary of the record did.
+    """
+    listed: set[tuple[str, ...]] = set()
+    through = date.min
+    for session, carried in journal.said(arm, kind):
+        if "due" in carried:
+            listed.update(tuple(item) for item in carried["due"])
+        else:
+            through = max(through, session)
+    return [score for score in scores if score.status == "scored" and tuple(mark(score)) not in listed
+            and (score.last_on if isinstance(score, EventScore) else score.matures_on) > through]
+
+
+def scores_line(arm: str, scores: list, due: list) -> Line:
     summary = card(arm, scores)
-    text = (f"{len(fresh)} forecast(s) came due and were set against what happened. "
+    text = (f"{len(due)} forecast(s) came due and were set against what happened. "
             + " ".join(in_words(item) for item in summary.by_horizon))
-    return Line("forecast_scores", text.strip(), {"due_now": len(fresh), "card": summary.model_dump(mode="json")})
+    return Line("forecast_scores", text.strip(), {
+        "due_now": len(due), "card": summary.model_dump(mode="json"), "due": [mark(score) for score in due]})
 
 
 def problem_line(text: str) -> Line:
@@ -325,11 +356,11 @@ def rehearse(setup: Setup, states: list[str], events: list[ProposedEvent]) -> tu
     return tables, result.problems + idle + skipped
 
 
-def outcomes_line(scores: list, events: list, fresh: list) -> Line:
+def outcomes_line(scores: list, events: list, due: list) -> Line:
     summary = outcomes.tally(scores, events)
-    text = (f"{len(fresh)} of the endings and events given chances at earlier meetings came due. "
+    text = (f"{len(due)} of the endings and events given chances at earlier meetings came due. "
             + outcomes.in_words(summary)).strip()
-    return Line("outcome_scores", text, {"due_now": len(fresh), "tally": summary})
+    return Line("outcome_scores", text, {"due_now": len(due), "tally": summary, "due": [mark(score) for score in due]})
 
 
 # ── Working a forecast out again ─────────────────────────────────────────────
@@ -509,17 +540,21 @@ def speak(
         return frame_of(snapshot.tickers[ticker].bars) if ticker in snapshot.tickers else None
 
     # Reconciling is about earlier meetings' forecasts. If it fails, that is said, and today's forecast stands.
+    # What is said to have come due is what no meeting on record has said, whoever worked it out: the
+    # evaluation, which runs before the meeting on a real evening, has usually reconciled first.
     try:
-        scores, fresh = reconcile(journal, arm, bars, as_of=session)
-        if fresh:
+        scores, _ = reconcile(journal, arm, bars, as_of=session)
+        due = unsaid(journal, arm, "forecast_scores", scores)
+        if due:
             # Today's own forecasts are counted as waiting: they go on record when the meeting finishes.
             earlier = [score for score in scores if score.session_date != session]
-            lines.append(scores_line(arm, earlier + waiting(forecasts), fresh))
+            lines.append(scores_line(arm, earlier + waiting(forecasts), due))
     except Exception as e:
         lines.append(problem_line(
             f"The forecasts that came due could not be reconciled at this meeting: {type(e).__name__}: {e}"))
     try:
-        endings, events, due = outcomes.reconcile(journal, arm, bars, headlines, as_of=session)
+        endings, events, _ = outcomes.reconcile(journal, arm, bars, headlines, as_of=session)
+        due = unsaid(journal, arm, "outcome_scores", endings + events)
         if due:
             lines.append(outcomes_line(endings, events, due))
     except Exception as e:

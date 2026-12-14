@@ -11,7 +11,8 @@ and beside both stands the plain forecast's.
 
 A proposed event is scored once its days have passed, where code can tell
 whether it happened: a close beyond a level, a one-day move, or a word in a
-headline the ledger holds. An event whose check is in words only is never
+headline the ledger holds that names the company (under a ticker the feed
+returns other companies' stories too). An event whose check is in words only is never
 scored, and one whose check needs a record that is not there is said to be
 beyond judging, not counted as not having happened.
 """
@@ -35,11 +36,36 @@ SETTLE_SESSIONS = 2
 # The headlines about a name that belong to the days asked about and came in after the moment given (the
 # cut-off of the meeting that proposed the event), and whether the ledger read those days without a gap.
 Headlines = Callable[[str, date, date, datetime], "tuple[list[str], bool]"]
+# Words of a company's name that do not tell it from any other company.
+_PLAIN = frozenset(
+    "the inc incorporated corp corporation company companies co group holdings holding plc ltd limited class and of "
+    "international global enterprises".split()
+)
 
 
 def word_in(word: str, text: str) -> bool:
     """Whether a word or phrase stands in a text as a whole word, whatever its case. "recall" is not in "recalls"."""
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE) is not None
+
+
+def names_company(title: str, ticker: str, company: str) -> bool:
+    """Whether a headline names the company: by its ticker, by a word of its name that is its own, or by its
+    initials where the name is two names joined ("P&G").
+
+    The feed returns, under a ticker, stories about other companies: a rival's new chief, a recall or a
+    merger somewhere else. They say nothing of what this company did. With no name to go by (the source
+    gave none, or one made of words any company has), nothing can be told and every headline passes. A
+    headline that calls the company by a name its registered name does not have ("Google" for Alphabet)
+    does not pass.
+    """
+    own = [word for word in re.findall(r"[A-Za-z]{3,}", company) if word.lower() not in _PLAIN]
+    if not own:
+        return True
+    # The ticker as it is written: "ALL" is a company and "all" is a word.
+    if re.search(rf"(?<!\w){re.escape(ticker)}(?!\w)", title):
+        return True
+    joined = [f"{first[0]}&{second[0]}" for first, second in re.findall(r"([A-Za-z]+)\s*&\s*([A-Za-z]+)", company)]
+    return any(word_in(word, title) for word in own + joined)
 
 
 def _window(frame: pd.DataFrame | None, first: date, last: date) -> pd.DataFrame | None:
@@ -119,7 +145,10 @@ def score_event(
         # is it final: it is tried again each time.
         titles, covered = (headlines(event.ticker, event.first_on, event.last_on, asked_at)
                            if headlines and asked_at else ([], False))
-        found = next(((word, title) for word in event.check_keywords for title in titles if word_in(word, title)), None)
+        # Only a headline that names the company counts: under a ticker the feed returns other companies'
+        # stories too (in the real ledger, a Netflix headline with "growth" in it stands under Disney's).
+        own = [title for title in titles if names_company(title, event.ticker, event.company)]
+        found = next(((word, title) for word in event.check_keywords for title in own if word_in(word, title)), None)
         if not covered:
             seen = f" (A headline with {found[0]!r} was seen: {found[1]})" if found else ""
             return score.model_copy(update={
@@ -129,8 +158,11 @@ def score_event(
             })
         if found:
             return judged(True, f"A headline in those days has {found[0]!r}: {found[1]}")
-        return judged(False, f"No headline of the {len(titles)} belonging to those days has any of: "
-                             + ", ".join(repr(word) for word in event.check_keywords) + ".")
+        words = ", ".join(repr(word) for word in event.check_keywords)
+        if not event.company:
+            return judged(False, f"No headline of the {len(titles)} belonging to those days has any of: {words}.")
+        return judged(False, f"No headline of those days that names the company has any of: {words}. Headlines "
+                             f"belonging to those days: {len(titles)}; naming the company: {len(own)}.")
 
     # The price checks need the day before the event's first as well: a day's move is measured from it.
     window = _window(frame, session, event.last_on)
@@ -185,7 +217,9 @@ def reconcile(
     Returns all the endings' scores, all the events', and those scored for
     the first time. A score that has settled is kept as it is; one that has
     not is worked out again, and stands only if what it rested on has gone
-    missing since.
+    missing since. What a meeting says has come due is not the last of
+    these: whoever calls this first finds them, and that is usually the
+    evaluation (see `pipeline.quant.unsaid`).
     """
     before_outcomes = {(s.session_date, s.ticker, s.basis): s for s in journal.outcome_scores(arm)}
     before_events = {(s.session_date, s.ticker, s.key): s for s in journal.event_scores(arm)}

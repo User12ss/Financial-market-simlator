@@ -18,6 +18,7 @@ from data import ledger as ledger_module
 from data.ledger import PAGE, Ledger
 from data.models import NewsItem
 from data.snapshot import HEADLINES_PER_TICKER
+from evaluation.run import evaluate
 from forecast.params import ParamStore
 from models.forecast import OUTCOMES
 from models.planning import BackwardSet, ScenarioDraft
@@ -37,6 +38,9 @@ MONDAY, TUESDAY, WEDNESDAY, FRIDAY = date(2026, 11, 23), date(2026, 11, 24), dat
 RECALLS = "Rise Corp recalls 4,000 mixers"
 RECALL = proposed_event("The recall widens", first=1, last=2, probability=0.3, direction="down", low=6.0, high=12.0,
                         keywords=["widens"])
+# What an event that did not happen is judged by, when no headline at all belongs to its days.
+NONE_NAMING_IT = ("No headline of those days that names the company has any of: 'widens'. "
+                  "Headlines belonging to those days: 0; naming the company: 0.")
 
 
 def asked_for(replies: dict[str, object], default=None):
@@ -642,6 +646,67 @@ def test_endings_and_events_that_come_due_are_set_against_what_happened(tmp_path
     assert rise.outcome == expected
 
 
+def test_endings_and_events_the_evaluation_reconciled_first_are_still_said_at_the_meeting_and_said_once(tmp_path):
+    """As on every real evening: the evaluation runs before the close meeting and writes down what came due first."""
+    desk = scripted_desk(tmp_path, horizon=3)
+    hold(desk, ny(23, 18, 30))
+    hold(desk, ny(24, 18, 30))
+    desk.news.add("RISE", "Rise Corp recall widens to six models")
+    round_at(desk, ny(25, 10, 0))
+    desk.ledger.log_fetch(ny(25, 16, 30), "headlines", "RISE", found=2, added=0)      # read once more after the close
+
+    def measured(moment):
+        evaluate(desk.journal, desk.market, now=moment, arms=[ARM], simulations=5, benchmark="RISE", ledger=desk.ledger)
+
+    def scores(result):
+        return [event for event in desk.journal.events(result.run_id) if event.kind == "outcome_scores"]
+
+    measured(ny(25, 18, 15))
+    event = next(row for row in desk.journal.event_scores(ARM) if row.session_date == MONDAY)
+    assert (event.status, event.happened) == ("scored", True)           # on record before the meeting begins
+    wednesday = hold(desk, ny(25, 18, 30))
+    line = scores(wednesday)[0]
+    assert line.remark == ("1 of the endings and events given chances at earlier meetings came due. Of 1 proposed "
+                           "event(s) that could be judged, 1 happened; they were given 30% on average. Brier score 0.490.")
+    # The line names what it reports: that is how the next meeting can tell what has been said.
+    assert line.payload["due_now"] == 1 and line.payload["due"] == [["event", "2026-11-23", "RISE", "1"]]
+
+    desk.ledger.log_fetch(ny(27, 16, 30), "headlines", "RISE", found=2, added=0)
+    measured(ny(27, 18, 15))
+    friday = hold(desk, ny(27, 18, 30))
+    line = scores(friday)[0]
+    # Monday's three endings and Tuesday's event, and not Monday's event a second time.
+    assert line.payload["due"] == [
+        ["ending", "2026-11-23", "CLMB", "measured"], ["ending", "2026-11-23", "RISE", "measured"],
+        ["ending", "2026-11-23", "RISE", "rehearsed"], ["event", "2026-11-24", "RISE", "1"]]
+    assert line.payload["due_now"] == 4 and line.remark.startswith(
+        "4 of the endings and events given chances at earlier meetings came due. ")
+    # Held once more the same evening, the meeting on record is the second one, and it says the same.
+    desk.clock.now = ny(27, 19, 0)
+    again = desk_module._DeskClose(
+        [desk.arm], builder=desk.builder, journal=desk.journal, universe=desk.universe, runs_dir=desk.runs_dir,
+        snapshot_dir=desk.snapshot_dir, now=desk.clock, ledger=desk.ledger, forecast_dir=desk.forecast_dir,
+    ).run(force=True)[0]
+    assert again.status == "ok" and scores(again)[0].payload["due"] == line.payload["due"]
+
+
+def test_a_headline_about_another_company_under_the_name_does_not_show_that_the_event_happened(tmp_path):
+    """The feed returns, under a ticker, stories about other companies: a rival's recall is not this company's."""
+    desk = scripted_desk(tmp_path, horizon=3)
+    hold(desk, ny(23, 18, 30))
+    # What the company was called at the meeting is kept with the event: its headlines are told by it.
+    assert [(event.ticker, event.company) for event in desk.journal.backward_set(ARM, MONDAY).events] \
+        == [("RISE", "RISE Corp")]
+    hold(desk, ny(24, 18, 30))
+    desk.news.add("RISE", "Bolt Corp recall widens to six models")
+    round_at(desk, ny(25, 10, 0))
+    hold(desk, ny(25, 18, 30))
+    score = next(row for row in desk.journal.event_scores(ARM) if row.session_date == MONDAY)
+    assert (score.status, score.happened) == ("scored", False)
+    assert score.judged_by == ("No headline of those days that names the company has any of: 'widens'. "
+                               "Headlines belonging to those days: 1; naming the company: 0.")
+
+
 def test_the_headline_an_event_was_proposed_from_is_no_evidence_that_it_happened(tmp_path):
     """Nothing new comes out about RISE after Monday. Each close meeting reads its headlines and finds the old one."""
     late = proposed_event("More recalls", first=1, last=2, probability=0.3, keywords=["recalls", "safety"])
@@ -656,7 +721,7 @@ def test_the_headline_an_event_was_proposed_from_is_no_evidence_that_it_happened
         assert hold(desk, ny(day_, 18, 30)).status == "ok"
     scored = [row for row in desk.journal.event_scores(ARM) if row.session_date == MONDAY]
     assert [(row.status, row.happened) for row in scored] == [("scored", False), ("scored", False)]
-    assert scored[0].judged_by == "No headline of the 0 belonging to those days has any of: 'widens'."
+    assert scored[0].judged_by == NONE_NAMING_IT
     assert monday.status == "ok"
 
 
@@ -666,12 +731,12 @@ def test_a_story_dated_before_the_meeting_that_nobody_had_seen_by_then_shows_the
     desk = scripted_desk(tmp_path, events={"CLMB": scenario(RECALL)}, horizon=3)
     desk.llm.replies[ProposalSetDraft] = proposals()
     hold(desk, ny(23, 18, 30))
-    desk.news.add("CLMB", "Climb recall widens to six models", ny(23, 17, 0))
+    desk.news.add("CLMB", "CLMB Corp recall widens to six models", ny(23, 17, 0))
     for day_ in (24, 25):
         hold(desk, ny(day_, 18, 30))
     score = next(row for row in desk.journal.event_scores(ARM) if row.session_date == MONDAY)
     assert (score.status, score.happened) == ("scored", True)
-    assert score.judged_by == "A headline in those days has 'widens': Climb recall widens to six models"
+    assert score.judged_by == "A headline in those days has 'widens': CLMB Corp recall widens to six models"
 
 
 def test_which_headlines_belong_to_an_events_days(tmp_path):
@@ -832,12 +897,12 @@ NOT_READ = "No ledger at hand read CLMB's headlines through those days without a
 
 @pytest.mark.parametrize("stories, verdict, judged_by", [
     # Nothing new on the wire: the page still shows the headline held since Monday, so nothing went by unseen.
-    ([], ("scored", False), "No headline of the 0 belonging to those days has any of: 'widens'."),
+    ([], ("scored", False), NONE_NAMING_IT),
     # One new headline beside the old one, which its source dates inside the event's days.
     ([("CLMB recall widens", ny(24, 11, 0))], ("scored", True), "A headline in those days has 'widens': CLMB recall widens"),
     # The same, dated after them: Friday's news is not Tuesday's event.
     ([("CLMB recall widens", ny(27, 10, 0))], ("scored", False),
-     "No headline of the 0 belonging to those days has any of: 'widens'."),
+     NONE_NAMING_IT),
     # The same without a date. First seen two days after the event's last close, it may be of any day since.
     ([("CLMB recall widens", None)], ("unread", None),
      NOT_READ + " (A headline with 'widens' was seen: CLMB recall widens)"),

@@ -55,6 +55,12 @@ class ProposedEvent(BaseModel):
 
     key: str = Field(description="Its number among the name's events at this meeting")
     ticker: str
+    company: str = Field(
+        default="",
+        description="What the company was called at the meeting. A headline counts towards the event's check "
+                    "only if it names the company; an event kept before the name was has none, and every "
+                    "headline under its ticker counts",
+    )
     label: str
     first_session: int
     last_session: int

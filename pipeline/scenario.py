@@ -126,7 +126,7 @@ def check_events(
         cited = [headlines[index - 1] for index in dict.fromkeys(item.cited) if 1 <= index <= len(headlines)]
         text = "\n".join((label, item.basis, item.check_text))
         kept.append(ProposedEvent(
-            key=str(len(kept) + 1), ticker=ticker, label=label, first_session=item.first_session,
+            key=str(len(kept) + 1), ticker=ticker, company=name, label=label, first_session=item.first_session,
             last_session=item.last_session, first_on=trading_day_after(session, item.first_session),
             last_on=trading_day_after(session, item.last_session), probability=item.probability,
             direction=item.direction, low_pct=item.low_pct, high_pct=item.high_pct, check_kind=item.check_kind,

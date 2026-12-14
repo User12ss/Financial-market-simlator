@@ -33,7 +33,7 @@ import config
 from data.ledger import Ledger, LedgerFiling
 from data.market_calendar import trading_day_after
 from data.snapshot import company_names
-from forecast.outcomes import word_in
+from forecast.outcomes import names_company, word_in
 from models.people import Entry, Judgment, JudgmentDraft, JudgmentScore, PeopleDraft, PeopleNote, PeopleSet, Person
 from pipeline import filings as filing_rules
 from pipeline.checks import figure_warning
@@ -77,11 +77,6 @@ _ABOUT_PEOPLE = re.compile(
     r"|testif(?:y|ies|ied)|congress|senate|lawmakers?|lobby(?:ing)?|contract|partnership|licen[cs]e|approv(?:al|es|ed))\b",
     re.IGNORECASE,
 )
-# Words of a company's name that do not tell it from any other company.
-_PLAIN = frozenset(
-    "the inc incorporated corp corporation company companies co group holdings holding plc ltd limited class and of "
-    "international global enterprises".split()
-)
 # 8-K items that say little about who is deciding what: quarterly results, a presentation, the list of exhibits.
 _ROUTINE_ITEMS = {"2.02", "7.01", "9.01"}
 # How telling an entry is, the most first. An entry at or above ASKS is a reason to ask the seat about a name.
@@ -110,26 +105,6 @@ def about_people(title: str) -> bool:
     return bool(_ABOUT_PEOPLE.search(title))
 
 
-def names_company(title: str, ticker: str, company: str) -> bool:
-    """Whether a headline names the company: by its ticker, by a word of its name that is its own, or by its
-    initials where the name is two names joined ("P&G").
-
-    The feed returns, under a ticker, stories about other companies: a rival's new chief, a merger somewhere
-    else. They are about people, and they are not about this company's people. With no name to go by (the
-    source gave none, or one made of words any company has), nothing can be told and every headline passes.
-    A headline that calls the company by a name its registered name does not have ("Google" for Alphabet) is
-    not shown: the filings, which are most of what this seat reads, are not touched by this.
-    """
-    own = [word for word in re.findall(r"[A-Za-z]{3,}", company) if word.lower() not in _PLAIN]
-    if not own:
-        return True
-    # The ticker as it is written: "ALL" is a company and "all" is a word.
-    if re.search(rf"(?<!\w){re.escape(ticker)}(?!\w)", title):
-        return True
-    joined = [f"{first[0]}&{second[0]}" for first, second in re.findall(r"([A-Za-z]+)\s*&\s*([A-Za-z]+)", company)]
-    return any(word_in(word, title) for word in own + joined)
-
-
 def telling(filing: LedgerFiling) -> int:
     """How much a filing tells this seat."""
     if filing.kind == "insider":
@@ -152,6 +127,9 @@ def gather(ledger: Ledger, ticker: str, as_of: datetime, seen: set[str], company
         source = f"SEC filing ({filing.form})"
         lines.append((filing.accession, "filing", filing.title, source, filing.accepted_at, filing.first_seen,
                       f"{filing.accepted_at.astimezone(NEW_YORK):%Y-%m-%d} {source}: {said}", telling(filing)))
+    # A headline about people that does not name the company is about some other company's people. One that
+    # calls it by a name its registered name does not have is lost with them: the filings, which are most of
+    # what this seat reads, are not touched by this.
     headlines = [item for item in ledger.items(ticker, as_of, config.PEOPLE_HEADLINE_DAYS)
                  if about_people(item.title) and names_company(item.title, ticker, company)]
     for item in headlines[:max(config.PEOPLE_HEADLINES_SHOWN, 0)]:

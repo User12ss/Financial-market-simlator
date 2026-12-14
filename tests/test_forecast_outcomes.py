@@ -203,6 +203,32 @@ def test_a_word_in_a_headline_is_the_event_and_none_in_a_reading_without_a_gap_i
                   headlines=lambda *_: (["A Safety Probe is opened"], True)).happened is True
 
 
+def test_a_headline_counts_for_an_event_only_if_it_names_the_company():
+    """The feed returns, under a ticker, stories about other companies. A rival's recall is not this company's."""
+    event = proposed("headline", level=None, keywords=["recall", "widens"]).model_copy(update={"company": "Acme Corp"})
+    rival = ["Bolt recall widens to six models", "Acme posts record sales", "Stocks slide as recall fears spread"]
+    miss = judged(event, headlines=lambda *_: (rival, True))
+    assert (miss.status, miss.happened) == ("scored", False)
+    assert miss.judged_by == ("No headline of those days that names the company has any of: 'recall', 'widens'. "
+                              "Headlines belonging to those days: 3; naming the company: 1.")
+    # A headline of its own counts, however its name is written. (That the ticker alone names it is pinned
+    # where the rule is: tests/test_people_checks.py.)
+    for own in ("Acme recall widens", "Why ACME shares fell after the recall"):
+        hit = judged(event, headlines=lambda *_: (rival + [own], True))
+        assert hit.happened is True and hit.judged_by == f"A headline in those days has 'recall': {own}"
+    # A reading with a gap is no verdict, and a rival's headline is not said to have been seen.
+    gap = judged(event, headlines=lambda *_: (rival, False))
+    assert (gap.status, gap.judged_by) == ("unread", UNREAD)
+    seen = judged(event, headlines=lambda *_: (rival + ["Acme recall widens"], False))
+    assert seen.judged_by == UNREAD + " (A headline with 'recall' was seen: Acme recall widens)"
+    # An event kept before the company's name was has no name to go by: every headline under the ticker
+    # counts, as it did when the event was kept.
+    nameless = judged(proposed("headline", level=None, keywords=["recall"]), headlines=lambda *_: (rival, True))
+    assert nameless.judged_by == "A headline in those days has 'recall': Bolt recall widens to six models"
+    assert judged(proposed("headline", level=None, keywords=["probe"]), headlines=lambda *_: (rival, True)).judged_by \
+        == "No headline of the 3 belonging to those days has any of: 'probe'."
+
+
 def test_a_reading_of_the_headlines_with_a_gap_in_it_is_no_verdict_either_way():
     event = proposed("headline", level=None, keywords=["recall", "widens"])
     # Not "did not happen": the headline may have gone by unseen.
