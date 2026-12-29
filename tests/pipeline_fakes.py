@@ -66,6 +66,7 @@ class SyntheticMarket:
         turns: dict[str, tuple[date, float]] | None = None,
         sectors: dict[str, str] | None = None,
         fail: bool = False,
+        silent: bool = False,
     ) -> None:
         self.drift = {"UPA": 0.003, "UPB": 0.002, "UPC": 0.001, "DOWN": -0.002, **(drift or {})}
         self.base = base or {}
@@ -78,6 +79,8 @@ class SyntheticMarket:
         self.turns = turns or {}
         self.sectors = sectors or {}
         self.fail = fail
+        # Answers for no name and raises nothing: what the real source does on a machine that is off line.
+        self.silent = silent
         self.requested: list[list[str]] = []
 
     def path(self, symbol: str, end: date) -> pd.DataFrame:
@@ -106,7 +109,7 @@ class SyntheticMarket:
             raise DataError("Yahoo Finance price download failed: scripted outage")
         frames = {}
         for symbol in symbols:
-            if symbol in self.missing:
+            if self.silent or symbol in self.missing:
                 continue
             frame = self.path(symbol, end)
             frames[symbol] = frame[frame.index >= start]
@@ -118,6 +121,16 @@ class SyntheticMarket:
 
     def next_earnings(self, symbol, after):
         return None
+
+
+class LateMarket(SyntheticMarket):
+    """A source that has not published the latest session's bar yet."""
+
+    late = True
+
+    def daily_bars(self, symbols, start, end):
+        frames = super().daily_bars(symbols, start, end)
+        return {symbol: frame.iloc[:-1] for symbol, frame in frames.items()} if self.late else frames
 
 
 class NoNews:

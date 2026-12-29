@@ -16,7 +16,7 @@ from pipeline.desk import Due, slots
 from tests.desk_fakes import (
     ARM, ScriptedNews, decisions, desk_llm, hold, make_desk, ny, round_at, update, update_by_ticker,
 )
-from tests.pipeline_fakes import Clock, SyntheticMarket, by_ticker, proposals, view
+from tests.pipeline_fakes import Clock, LateMarket, ScriptedLLM, SyntheticMarket, by_ticker, proposals, view
 from utils.llm_client import LLMError
 
 FRIDAY, MONDAY, TUESDAY = date(2026, 11, 13), date(2026, 11, 16), date(2026, 11, 17)
@@ -106,8 +106,12 @@ def test_a_close_meeting_already_held_is_not_due_again(tmp_path):
     assert desk.meet() is None
 
 
-def test_a_failed_close_meeting_is_tried_again_an_hour_later_and_five_times_at_most(tmp_path):
-    desk = make_desk(tmp_path, market=SyntheticMarket(fail=True))
+@pytest.mark.parametrize("broken", ["the session's bar is not published yet", "the model cannot be reached"])
+def test_a_failed_close_meeting_is_tried_again_an_hour_later_and_five_times_at_most(tmp_path, broken):
+    if broken == "the model cannot be reached":
+        desk = make_desk(tmp_path, llm=ScriptedLLM(problems=["Ollama is not reachable at http://localhost:11434."]))
+    else:
+        desk = make_desk(tmp_path, market=LateMarket())
     assert hold(desk, ny(13, 18, 0)).status == "failed"
     desk.clock.now = ny(13, 18, 59)
     assert desk.due() is None
@@ -116,6 +120,64 @@ def test_a_failed_close_meeting_is_tried_again_an_hour_later_and_five_times_at_m
     desk.clock.now = ny(14, 12, 0)
     assert desk.due() is None, "five tries were made"
     assert len(desk.journal.runs(ARM)) == 5
+
+
+@pytest.mark.parametrize("line", ["silent", "fail"])
+def test_a_try_at_which_the_price_source_gave_nothing_is_not_one_of_the_five(tmp_path, line):
+    # The machine is off line from Friday evening: the source answers for no name ("silent", what the
+    # real one does then), or the request itself breaks ("fail").
+    market = SyntheticMarket(**{line: True})
+    desk = make_desk(tmp_path, market=market)
+    for hour in range(8):                                   # Friday 18:00 to Saturday 01:00, a try an hour
+        result = hold(desk, ny(13, 18, 0) + timedelta(hours=hour))
+        assert result.status == "failed" and result.message.startswith("The price source failed: "), hour
+    assert len(desk.journal.runs(ARM)) == 8
+
+    desk.clock.now = ny(14, 1, 59)
+    assert desk.due() is None, "such a try is made an hour after the last one too"
+    desk.clock.now = ny(14, 2, 0)
+    assert desk.due() == Due("close", FRIDAY), "eight tries, none of them one of the five"
+
+    # The line is back on Sunday afternoon. The meeting is held, and Monday's check-ins have it to build on.
+    setattr(market, line, False)
+    assert hold(desk, ny(15, 14, 0)).status == "ok"
+    desk.clock.now = ny(16, 8, 30)
+    assert desk.due() == Due("premarket", MONDAY)
+
+
+def test_a_session_whose_tries_all_met_a_silent_source_is_given_up_when_the_next_one_opens(tmp_path):
+    desk = make_desk(tmp_path, market=SyntheticMarket(silent=True))
+    for hour in range(6):
+        assert hold(desk, ny(13, 18, 0) + timedelta(hours=hour)).status == "failed"
+    desk.clock.now = ny(16, 9, 29)
+    assert desk.due() == Due("close", FRIDAY)
+    desk.clock.now = ny(16, 9, 30)
+    assert desk.due() is None and desk.meet() is None, "Monday has opened: too late for Friday's"
+    assert len(desk.journal.runs(ARM)) == 6
+
+
+def test_only_the_tries_that_were_not_the_price_sources_failure_use_up_the_five(tmp_path):
+    market = LateMarket()
+    desk = make_desk(tmp_path, market=market)
+    for hour in range(4):                                   # 18:00 to 21:00: the source answers, a bar short
+        result = hold(desk, ny(13, 18, 0) + timedelta(hours=hour))
+        assert result.status == "failed" and result.message.startswith("Only 0 of 5 tickers"), hour
+    market.silent = True
+    for hour in range(4, 7):                                # 22:00 to midnight: off line
+        result = hold(desk, ny(13, 18, 0) + timedelta(hours=hour))
+        assert result.status == "failed" and result.message.startswith("The price source failed: "), hour
+    market.silent = False
+
+    desk.clock.now = ny(14, 1, 0)
+    assert desk.due() == Due("close", FRIDAY), "seven tries on record, four of them counted"
+    assert hold(desk, ny(14, 1, 0)).status == "failed"      # the fifth that counts
+    desk.clock.now = ny(14, 12, 0)
+    assert desk.due() is None, "five tries were made"
+    assert len(desk.journal.runs(ARM)) == 8
+
+    # Nor does going off line again open the session up: the five are used.
+    market.silent = True
+    assert desk.due() is None and desk.meet() is None
 
 
 def test_each_checkin_is_due_in_its_own_window_once(tmp_path):

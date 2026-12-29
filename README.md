@@ -343,7 +343,7 @@ Splits: the price source restates all earlier prices after a split, so positions
 
 Whenever a session is decided again, for whatever reason, the orders that stand are the ones the latest decision asks for: just before placing, anything an earlier attempt placed that is no longer wanted, or is wanted differently, is taken back. Setting the kill switch and running again therefore also takes back orders that were already placed for that session.
 
-**When a run does not count.** A run fails, and places nothing, when the price source is down, when fewer than half the universe has usable prices for the session, when the next session is already trading, when the model is unreachable, or when the cost limit is reached. A run that finished but lost model calls, had outputs refused, had data missing, or could not analyse or price something the account holds is marked `degraded`.
+**When a run does not count.** A run fails, and places nothing, when the price source is down or gives no price for any name (what a machine that is off line gets: both are recorded as `The price source failed: …`), when fewer than half the universe has usable prices for the session, when the next session is already trading, when the model is unreachable, or when the cost limit is reached. A run that finished but lost model calls, had outputs refused, had data missing, or could not analyse or price something the account holds is marked `degraded`.
 
 **Checked citations.** The analyst names the data points it relied on (`rsi14`, `sma50`, `trailing_pe`, ...) with their values. Code compares each with the snapshot and records mismatches on the view, along with any figure in the text that appears nowhere in the data shown. The portfolio manager and the judge see these warnings.
 
@@ -409,7 +409,7 @@ A **check-in** forms no new view. The news desk (code) says what is new for each
 
 **Every meeting has a cut-off**, and nothing the ledger first saw after it is shown to a model in that meeting. "First seen", not "published": a story is not known here before it has been fetched. The cut-off is recorded with the meeting, and each check-in records the headlines it showed, with the moment each was first seen.
 
-**When a meeting does not count.** No check-in is due while the last session has no close meeting to build on (a desk on its first day, or a close meeting that never got through): it is not tried at all. A check-in fails, and decides nothing, when the model is needed and not reachable, or when the cost limit is reached; it is tried once more at the next round and then left. It is marked `degraded` when a fetch it relied on had failed, a model call was lost, or the open passed before its orders could be placed (then nothing is placed). A close meeting that fails is tried again an hour later, five times at most.
+**When a meeting does not count.** No check-in is due while the last session has no close meeting to build on (a desk on its first day, or a close meeting that never got through): it is not tried at all. A check-in fails, and decides nothing, when the model is needed and not reachable, or when the cost limit is reached; it is tried once more at the next round and then left. It is marked `degraded` when a fetch it relied on had failed, a model call was lost, or the open passed before its orders could be placed (then nothing is placed). A close meeting that fails is tried again an hour later, five times at most. A try the price source gave nothing to (no price for any name, or a request that broke, whatever the cause; recorded as `The price source failed: …`) is not one of the five: the meeting never began, so it is tried again every hour until the next session opens, and a machine that was off line holds the meeting once it is back. A source that answers without the session's bar has only not published it yet, and such a try counts like any other.
 
 **Running it (macOS).** `scripts/desk_tick.sh` is one round. The watch needs no lock; a meeting is handed to `scripts/daily_run.sh`, so it takes the same lock as the daily pipeline, never runs a model beside it, and starts and stops Ollama the same way. The schedule is separate from the daily pipeline's:
 
@@ -719,7 +719,7 @@ Set these in `.env` (see `.env.example`):
 | `DESK_WATCH_MINUTES` | `15` | How often the desk's job is scheduled (read by `scripts/schedule.sh install desk`) |
 | `DESK_KEEP_AWAKE` | `1` | Keep the Mac from sleeping on its own between rounds while the watch is on |
 | `DESK_CLOSE_DELAY_MINUTES` | `120` | How long after the close the close meeting is first tried |
-| `DESK_RETRY_MINUTES` / `DESK_CLOSE_TRIES` | `60` / `5` | How soon, and how often, a failed close meeting is tried again |
+| `DESK_RETRY_MINUTES` / `DESK_CLOSE_TRIES` | `60` / `5` | How soon, and how often, a failed close meeting is tried again. Tries the price source gave nothing to are not counted |
 | `DESK_CHECKIN_TRIES` | `2` | Tries at one check-in |
 | `DESK_HEADLINE_DAYS` / `DESK_HEADLINES_SHOWN` | `7` / `8` | How long a headline is shown, and how many per ticker fit in a prompt |
 | `DESK_MOVE_ATR` / `DESK_MOVE_PCT` | `1.0` / `3.0` | A move worth a look: this many usual daily ranges, or this many percent where the range is unknown |

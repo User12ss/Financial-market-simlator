@@ -207,7 +207,10 @@ DESK_AFTERNOON: str = os.getenv("DESK_AFTERNOON", "").strip() or "15:00"
 # (How often a round runs is the schedule's business: DESK_WATCH_MINUTES, read by scripts/schedule.sh.)
 # The close meeting is first tried this long after the close: the source
 # publishes final prices late. A failed try is repeated no sooner than
-# DESK_RETRY_MINUTES later, and at most DESK_CLOSE_TRIES times.
+# DESK_RETRY_MINUTES later, and at most DESK_CLOSE_TRIES times. A try the
+# price source gave nothing to (no price for any name, or a request that
+# broke, whatever the cause: a machine that is off line gets the first) is
+# not counted among them: it is repeated until the next session opens.
 DESK_CLOSE_DELAY_MINUTES: int = int(os.getenv("DESK_CLOSE_DELAY_MINUTES", "120"))
 DESK_RETRY_MINUTES: int = int(os.getenv("DESK_RETRY_MINUTES", "60"))
 DESK_CLOSE_TRIES: int = int(os.getenv("DESK_CLOSE_TRIES", "5"))

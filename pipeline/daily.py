@@ -80,6 +80,16 @@ PIPELINE = ("pipeline", "Pipeline")
 # the session's data is taken to be missing or not yet published.
 MIN_USABLE_SHARE = 0.5
 
+# How a run is recorded when the price source gave it nothing: no price for any name, or a request that broke.
+# It is what a machine that is off line gets. The desk reads these words back (Desk._may_try_close): a try at
+# a close meeting that ended so never began the meeting, and is not one of the tries the meeting is allowed.
+SOURCE_FAILED = "The price source failed: "
+
+
+def source_failed(error: str | None) -> bool:
+    """Whether a failed run is on record as one the price source gave nothing to."""
+    return bool(error) and error.startswith(SOURCE_FAILED)
+
 
 def _alive_elsewhere(pid: int | None) -> bool:
     """Whether another process with this id exists right now."""
@@ -298,6 +308,16 @@ class DailyPipeline:
             include_news=False, include_fundamentals=False,
         )
         self._require_usable(prices, session)
+        # Asked for every name and answered for none. The real source raises nothing on a machine that is off
+        # line: it comes back empty-handed. That is told apart from a source that answers without the session's
+        # bar, which has only not published it yet.
+        unanswered = [item for item in prices.tickers.values()
+                      if any(issue.code == "no_price_data" for issue in item.issues)]
+        if prices.tickers and len(unanswered) == len(prices.tickers):
+            raise DataFailure(
+                f"{SOURCE_FAILED}it returned no price for any of the {len(prices.tickers)} names asked for, as it "
+                f"does when this machine is off line. Nothing was decided for {session}: run again later."
+            )
         unusable = [item for item in prices.tickers.values() if not item.usable]
         if len(prices.tickers) - len(unusable) < MIN_USABLE_SHARE * len(prices.tickers):
             example = next(issue.message for issue in unusable[0].issues if issue.severity == "block")
@@ -350,7 +370,7 @@ class DailyPipeline:
             )
         blocked = [issue.message for issue in snapshot.issues if issue.severity == "block"]
         if blocked:
-            raise DataFailure("The price source failed: " + " ".join(blocked))
+            raise DataFailure(SOURCE_FAILED + " ".join(blocked))
 
     # ── One arm ──────────────────────────────────────────────────────────
 

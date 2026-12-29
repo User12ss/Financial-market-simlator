@@ -83,7 +83,7 @@ from pipeline import universe as universe_rules
 from pipeline.checkin import NEW_YORK, NEWS_DESK, Checkin, CheckinResult, clock
 from pipeline.daily import (
     PIPELINE, RISK_OFFICER, TRADER, Arm, BudgetExceeded, DailyPipeline, RunResult, _alive_elsewhere, _print_event,
-    usage_of,
+    source_failed, usage_of,
 )
 from pipeline.report import render_holding, render_view
 from portfolio.sizing import order_id
@@ -1126,14 +1126,23 @@ class Desk:
                              self.journal.standing_plans(self.arm.name), as_of)
 
     def _may_try_close(self, session: date, now: datetime) -> bool:
+        """Whether the session's close meeting may be tried now: an hour after the last try, five tries at most.
+
+        A try the price source gave nothing to is not one of the five. The meeting never began, asking again
+        costs seconds, and it is what every try gets while the machine is off line: in December 2026 the
+        five tries at the session before a holiday were all made off line, and the meeting was not tried
+        again when the line came back with most of a day left before the next open. Such a try is made
+        again an hour after the last one like any other, until `due` stops asking: when the next session opens.
+        """
         tries = self.journal.rows(
-            "SELECT started_at FROM runs WHERE arm = ? AND session_date = ? ORDER BY started_at DESC",
+            "SELECT started_at, error FROM runs WHERE arm = ? AND session_date = ? ORDER BY started_at DESC",
             (self.arm.name, session.isoformat()),
         )
         if not tries:
             return True
         last = datetime.fromisoformat(tries[0]["started_at"])
-        return len(tries) < config.DESK_CLOSE_TRIES and now - last >= timedelta(minutes=config.DESK_RETRY_MINUTES)
+        counted = sum(1 for row in tries if not source_failed(row["error"]))
+        return counted < config.DESK_CLOSE_TRIES and now - last >= timedelta(minutes=config.DESK_RETRY_MINUTES)
 
     def next_meeting(self, now: datetime) -> tuple[str, datetime] | None:
         """The next meeting on the day's timetable after this moment, whether or not it will be held."""

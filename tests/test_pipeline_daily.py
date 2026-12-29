@@ -11,10 +11,10 @@ from models.signals import (
     DebateArgumentDraft, DebateRulingDraft, DomainAssessmentDraft, ProposalSetDraft, SignalTable, TickerViewDraft,
 )
 from pipeline import daily
-from pipeline.daily import Arm, DailyPipeline, progress, status_lines
+from pipeline.daily import Arm, DailyPipeline, progress, source_failed, status_lines
 from execution.paper import PaperBroker
 from tests.pipeline_fakes import (
-    Clock, ScriptedLLM, SyntheticMarket, argument, assessment, by_agent, by_ticker, day, make_pipeline,
+    Clock, LateMarket, ScriptedLLM, SyntheticMarket, argument, assessment, by_agent, by_ticker, day, make_pipeline,
     proposals, ruling, session, view,
 )
 from utils.llm_client import LLMError
@@ -941,16 +941,57 @@ def test_price_source_outage_fails_the_run_before_any_model_call(tmp_path):
     row = pipeline.journal.runs("fake/a")[0]
     assert row["status"] == "failed" and "scripted outage" in row["error"]
     assert pipeline.journal.completed_run("fake/a", session(13)) is None
+    assert source_failed(row["error"])
 
 
-class LateMarket(SyntheticMarket):
-    """A source that has not published the latest session's bar yet."""
+def test_a_source_that_answers_for_no_name_fails_the_run_as_a_failure_of_the_source(tmp_path):
+    # What the real source does on a machine that is off line: no price for any name, and nothing raised.
+    llm, market = ScriptedLLM(), SyntheticMarket(silent=True)
+    pipeline = make_pipeline(tmp_path, llm, market=market)
 
-    late = True
+    result = run_once(pipeline)
 
-    def daily_bars(self, symbols, start, end):
-        frames = super().daily_bars(symbols, start, end)
-        return {symbol: frame.iloc[:-1] for symbol, frame in frames.items()} if self.late else frames
+    assert result.status == "failed" and llm.calls == [] and result.table is None
+    assert result.message == (
+        "The price source failed: it returned no price for any of the 5 names asked for, as it does when this "
+        "machine is off line. Nothing was decided for 2026-11-13: run again later."
+    )
+    row = pipeline.journal.runs("fake/a")[0]
+    assert (row["status"], row["error"]) == ("failed", result.message) and source_failed(row["error"])
+
+    market.silent = False                     # once the line is back the same session runs normally
+    assert run_once(pipeline).status == "ok"
+
+
+def test_a_source_that_answers_for_some_names_has_not_failed_however_few(tmp_path):
+    # One name of five came back: too few to run on, and still an answer from the source.
+    pipeline = make_pipeline(tmp_path, market=SyntheticMarket(missing={"UPB", "UPC", "DOWN", "GONE"}))
+
+    result = run_once(pipeline)
+
+    assert result.status == "failed"
+    assert result.message.startswith("Only 1 of 5 tickers have usable prices for 2026-11-13. For example: ")
+    assert "no price data was returned" in result.message
+    assert not source_failed(result.message)
+
+
+def test_a_run_with_no_universe_was_not_refused_every_name(tmp_path):
+    # Nothing was asked for, so nothing went unanswered: the run goes on with the book alone, as it always has.
+    pipeline = make_pipeline(tmp_path)
+    pipeline.universe = []
+    assert run_once(pipeline).status == "ok"
+
+
+def test_which_failures_on_record_are_the_price_sources():
+    assert source_failed("The price source failed: Yahoo Finance price download failed: timed out")
+    assert not source_failed(None) and not source_failed("")
+    assert not source_failed("The model is not available: Ollama is not reachable at http://localhost:11434.")
+    assert not source_failed("LLMError: The price source failed: said by a model")
+    # A run recorded before this was told apart, off line or not, reads as any other failure.
+    assert not source_failed(
+        "Only 0 of 70 tickers have usable prices for 2026-12-24. For example: SPY: no price data was returned. If "
+        "the session has only just closed, the source may not have published its closing prices yet: run again later."
+    )
 
 
 def test_prices_not_published_yet_fail_the_run_instead_of_recording_an_empty_day(tmp_path):
@@ -962,6 +1003,7 @@ def test_prices_not_published_yet_fail_the_run_instead_of_recording_an_empty_day
     assert result.status == "failed" and llm.calls == []
     assert "Only 0 of 5 tickers have usable prices for 2026-11-13" in result.message
     assert "last bar is 2026-11-12" in result.message and "run again later" in result.message
+    assert not source_failed(result.message), "the source answered: the session's bar is what it does not have yet"
 
     market.late = False                       # once the bar is published the same session runs normally
     assert run_once(pipeline).status == "ok"
